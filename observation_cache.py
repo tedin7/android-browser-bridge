@@ -12,6 +12,11 @@ import time
 import uuid
 
 
+MAX_TURNS_BETWEEN_RESYNC = 5
+CHURN_THRESHOLD = 0.35
+MIN_ELEMENTS_FOR_DELTA = 4
+
+
 def _encoded(value):
     return json.dumps(value, ensure_ascii=False, sort_keys=True,
                       separators=(",", ":"), allow_nan=False).encode("utf-8")
@@ -83,25 +88,64 @@ class ObservationCache:
                 return response
             snapshot_id = uuid.uuid4().hex
             if base is not None:
-                changed = {key: value for key, value in data.items()
-                           if key not in base["data"] or base["data"][key] != value}
-                removed = sorted(set(base["data"]) - set(data))
-                candidate = {"mode": "delta", "snapshotId": snapshot_id,
-                             "baseSnapshotId": since_snapshot,
-                             "documentId": document_id,
-                             "changed": changed, "removed": removed}
-                # A small full observation can cost less than delta metadata.
-                if len(_encoded(candidate)) < len(_encoded(response)):
-                    response = candidate
+                if base.get("turns_since_full", 0) >= MAX_TURNS_BETWEEN_RESYNC:
+                    response["reason"] = "periodic_resync"
                 else:
-                    response["reason"] = "delta_not_smaller"
+                    changed = {key: value for key, value in data.items()
+                               if key not in base["data"] or base["data"][key] != value}
+                    removed = sorted(set(base["data"]) - set(data))
+                    high_churn = False
+                    base_elements = base["data"].get("elements")
+                    curr_elements = data.get("elements")
+                    if (
+                        "elements" in changed
+                        and isinstance(base_elements, list)
+                        and isinstance(curr_elements, list)
+                        and len(curr_elements) >= MIN_ELEMENTS_FOR_DELTA
+                        and all(isinstance(e, dict) and isinstance(e.get("ref"), str) and e["ref"] for e in base_elements)
+                        and all(isinstance(e, dict) and isinstance(e.get("ref"), str) and e["ref"] for e in curr_elements)
+                    ):
+                        base_by_ref = {e["ref"]: e for e in base_elements}
+                        curr_by_ref = {e["ref"]: e for e in curr_elements}
+                        if len(base_by_ref) == len(base_elements) and len(curr_by_ref) == len(curr_elements):
+                            added = [e for e in curr_elements if e["ref"] not in base_by_ref]
+                            changed_els = [e for e in curr_elements if e["ref"] in base_by_ref and base_by_ref[e["ref"]] != e]
+                            removed_refs = [e["ref"] for e in base_elements if e["ref"] not in curr_by_ref]
+                            churn = (len(added) + len(changed_els) + len(removed_refs)) / max(len(curr_by_ref), 1)
+                            if churn > CHURN_THRESHOLD:
+                                high_churn = True
+                            else:
+                                el_delta = {}
+                                if added:
+                                    el_delta["added"] = added
+                                if changed_els:
+                                    el_delta["changed"] = changed_els
+                                if removed_refs:
+                                    el_delta["removed"] = removed_refs
+                                if el_delta and len(_encoded(el_delta)) < len(_encoded(curr_elements)):
+                                    changed["elementsDelta"] = el_delta
+                                    del changed["elements"]
+                    if high_churn:
+                        response["reason"] = "high_churn"
+                    else:
+                        candidate = {"mode": "delta", "snapshotId": snapshot_id,
+                                     "baseSnapshotId": since_snapshot,
+                                     "documentId": document_id,
+                                     "changed": changed, "removed": removed}
+                        # A small full observation can cost less than delta metadata.
+                        if len(_encoded(candidate)) < len(_encoded(response)):
+                            response = candidate
+                        else:
+                            response["reason"] = "delta_not_smaller"
             elif since_snapshot is not None:
                 response["reason"] = "document_changed" if document_changed else "snapshot_unavailable"
             response["snapshotId"] = snapshot_id
             # Input, retained state and returned data never alias each other.
+            turns = (base.get("turns_since_full", 0) + 1) if response["mode"] == "delta" else 0
             self._entries[snapshot_id] = {"scope": scope, "region": region,
                 "document": document_id, "data": copy.deepcopy(data),
-                "expires": now + self.ttl_seconds, "size": size}
+                "expires": now + self.ttl_seconds, "size": size,
+                "turns_since_full": turns}
             self._bytes += size
             while len(self._entries) > self.max_snapshots or self._bytes > self.max_bytes:
                 self._drop(next(iter(self._entries)))

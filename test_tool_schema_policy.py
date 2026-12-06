@@ -12,6 +12,8 @@ class SchemaPolicyTests(unittest.TestCase):
         self.assertTrue(compact['args']['additionalProperties'])
         self.assertNotIn('leaseGeneration',compact['args']['properties'])
         self.assertIn('leaseGeneration',full['args']['properties'])
+        for fast_flag in ('waitForSettle', 'autoActivate', 'direction'):
+            self.assertIn(fast_flag, compact['args']['properties'])
         self.assertEqual(project_tools(TOOLS,full=True),TOOLS)
 
 

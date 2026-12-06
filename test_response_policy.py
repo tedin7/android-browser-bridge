@@ -268,5 +268,23 @@ class ResponsePolicyTests(unittest.TestCase):
         self.assertEqual(e5['href'], 'https://fixture.example/ad')
         self.assertEqual(project_response('read', raw, 'full')['elements'][3]['href'], raw['elements'][3]['href'])
 
+    def test_wave4_protected_fields_preserved_in_fields_mode(self):
+        raw = {
+            **fixture(),
+            'tabSwitched': True,
+            'optionsLazy': True,
+            'occluded': False,
+            'uncertainTree': True,
+            'protected': False,
+            'elementsDelta': {'changed': [{'ref': 'e1'}]},
+            'mode': 'delta',
+            'baseSnapshotId': 'snap-0',
+            'pageSettle': {'stable': True, 'waitedMs': 25},
+        }
+        mode, fields = response_options({'resultMode': 'fields', 'resultFields': ['text']})
+        projected = project_response('read', raw, mode, fields)
+        for key in ('tabSwitched', 'optionsLazy', 'occluded', 'uncertainTree', 'protected', 'elementsDelta', 'mode', 'baseSnapshotId', 'pageSettle'):
+            self.assertEqual(projected[key], raw[key])
+
 
 if __name__=='__main__': unittest.main()
