@@ -1,7 +1,17 @@
 """Lean MCP responses; raw broker results and navigation evidence stay untouched."""
 import base64
 import binascii
-from urllib.parse import urlsplit, urlunsplit
+import re
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+_SPACE_RE = re.compile(r"[ \t]{2,}")
+_NEWLINE_RE = re.compile(r"\n{3,}")
+_WS_RE = re.compile(r"\s+")
+_CHECKABLE_ROLES = frozenset({"checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"})
+_TRACKING_QUERY_PARAMS = frozenset({
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "fbclid", "gclid", "mc_cid", "mc_eid", "hsCtaTracking", "session_token",
+})
 
 MODES = frozenset({"compact", "full", "fields"})
 PROTECTED = frozenset({
@@ -14,12 +24,15 @@ PROTECTED = frozenset({
     "verified", "verifiedVisible", "androidOSForegroundGuaranteed", "tabActivated",
     "windowFocusSupported", "windowFocusRequested", "windowFocused", "windowFocusError",
     "requested", "actual", "matched", "attempts", "desktopOnly", "affectsWindowTabs", "windowId", "mimeType", "imageIndex", "ok", "trustedEvents", "effect", "hint", "container", "duplicatesOmitted", "urlQueryOmitted", "urlTruncated", "ref", "nameTruncated", "hrefTruncated",
+    "pageSettle", "autoRecovery", "optionsTruncated",
+    "tabSwitched", "optionsLazy", "occluded", "uncertainTree", "protected",
+    "elementsDelta", "mode", "baseSnapshotId",
 })
 RESULT_FIELDS = PROTECTED | frozenset({
     "text", "title", "elements", "ref", "tag", "role", "accessibleName", "name", "type", "href",
     "checked", "enabled", "visible", "rect", "selector", "value", "readOnly", "focused", "options",
     "values", "length", "durationMs", "key", "location", "x", "y", "from", "to", "steps", "active", "version", "operations",
-    "transport", "frames", "screenshot", "openShadowRoots", "closedShadowRoots", "nativeAndroidUI",
+    "transport", "frames", "iframes", "screenshot", "openShadowRoots", "closedShadowRoots", "nativeAndroidUI",
     "foregroundAPI", "parallelTabs", "maxParallelCommands", "layout", "desktopViewport",
 })
 
@@ -68,6 +81,20 @@ def prepare_arguments(operation, arguments, mode):
     return values
 
 
+def _strip_tracking_params(href):
+    try:
+        parts = urlsplit(href)
+    except ValueError:
+        return href
+    if not parts.query:
+        return href
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    kept = [(k, v) for k, v in params if k not in _TRACKING_QUERY_PARAMS]
+    if len(kept) == len(params):
+        return href
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept, doseq=True), parts.fragment))
+
+
 def _compact_element(element, arguments):
     if not isinstance(element, dict):
         return element
@@ -78,10 +105,27 @@ def _compact_element(element, arguments):
     for field in ("visible", "enabled"):
         if result.get(field) is True:
             result.pop(field)
+    if result.get("tapFallback") is False:
+        result.pop("tapFallback", None)
+    if result.get("checked") is False and result.get("role") not in _CHECKABLE_ROLES:
+        result.pop("checked", None)
+    if isinstance(result.get("accessibleName"), str):
+        result["accessibleName"] = _WS_RE.sub(" ", result["accessibleName"]).strip()
     if result.get("accessibleName") == result.get("text"):
         result.pop("text", None)
     if result.get("name") == element.get("text"):
         result.pop("name", None)
+    if result.get("tag") == "select" and result.get("type") == "select-one":
+        result.pop("type", None)
+    if result.get("role") == "textbox" and result.get("type") == "text":
+        result.pop("type", None)
+    if result.get("tag") is not None and result.get("tag") == result.get("role"):
+        result.pop("tag", None)
+    if isinstance(result.get("href"), str) and "?" in result["href"]:
+        result["href"] = _strip_tracking_params(result["href"])
+    for field in ("name", "href", "type", "text", "accessibleName", "value"):
+        if result.get(field) == "":
+            result.pop(field, None)
     for field in ("name", "href"):
         if isinstance(result.get(field), str) and len(result[field]) > 512:
             result[field] = result[field][:512]
@@ -101,9 +145,12 @@ def native_elements(elements):
     for element in elements:
         if not isinstance(element, dict):
             kept.append(element); continue
+        role = element.get("role")
+        name = (element.get("accessibleName") or "").strip()
+        if role in {"view", "element"} and not name and not element.get("value") and not element.get("checked"):
+            omitted += 1; continue
         rect = element.get("rect") or {}
-        key = (element.get("role"), element.get("accessibleName"), tuple(rect.get(k) for k in ("x", "y", "width", "height")))
-        name = element.get("accessibleName") or ""
+        key = (role, element.get("accessibleName"), tuple(rect.get(k) for k in ("x", "y", "width", "height")))
         container = len(name) > 40 and largest and area(element) >= 0.25 * largest
         if key in seen or container:
             omitted += 1; continue
@@ -125,31 +172,36 @@ def _select_fields(value, fields):
     return {key: item for key, item in value.items() if key in required or (key in {"visible", "enabled"} and item is False) or (key == "readOnly" and item is True)}
 
 
+def _compact_frames(raw_frames):
+    frames = []
+    for frame in raw_frames:
+        if not isinstance(frame, dict) or not isinstance(frame.get("url"), str):
+            frames.append(frame); continue
+        normalized = dict(frame)
+        try:
+            parts = urlsplit(frame["url"])
+            normalized["url"] = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
+            if parts.query or parts.fragment:
+                normalized["urlQueryOmitted"] = True
+        except ValueError:
+            # This is descriptive browser data, never a URL to navigate.
+            normalized["url"] = frame["url"].split("?", 1)[0].split("#", 1)[0]
+            if normalized["url"] != frame["url"]:
+                normalized["urlQueryOmitted"] = True
+        if len(normalized["url"]) > 512:
+            normalized["url"] = normalized["url"][:512]
+            normalized["urlTruncated"] = True
+        frames.append(normalized)
+    return frames
+
+
 def project_response(operation, result, mode, fields=None, arguments=None):
     """Preserve all error and execution evidence; never alter broker-owned data."""
     arguments = arguments or {}
     if mode == "full":
         return result
     if operation == "frames" and isinstance(result, list):
-        frames = []
-        for frame in result:
-            if not isinstance(frame, dict) or not isinstance(frame.get("url"), str):
-                frames.append(frame); continue
-            normalized = dict(frame)
-            try:
-                parts = urlsplit(frame["url"])
-                normalized["url"] = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-                if parts.query or parts.fragment:
-                    normalized["urlQueryOmitted"] = True
-            except ValueError:
-                # This is descriptive browser data, never a URL to navigate.
-                normalized["url"] = frame["url"].split("?", 1)[0].split("#", 1)[0]
-                if normalized["url"] != frame["url"]:
-                    normalized["urlQueryOmitted"] = True
-            if len(normalized["url"]) > 512:
-                normalized["url"] = normalized["url"][:512]
-                normalized["urlTruncated"] = True
-            frames.append(normalized)
+        frames = _compact_frames(result)
         return [_select_fields(frame, fields) if isinstance(frame, dict) else frame for frame in frames] if mode == "fields" else frames
     if operation == "batch" and isinstance(result, dict):
         projected = dict(result)
@@ -179,6 +231,12 @@ def project_response(operation, result, mode, fields=None, arguments=None):
     if isinstance(result.get("viewport"), dict):
         # Width/height/visibility answer "is the page suspended?"; zoom internals cost every turn.
         projected["viewport"] = {key: result["viewport"][key] for key in ("width", "height", "visibility") if key in result["viewport"]}
+    if operation == "read":
+        if isinstance(projected.get("text"), str):
+            projected["text"] = _NEWLINE_RE.sub("\n\n", _SPACE_RE.sub(" ", projected["text"]))
+        for frame_key in ("frames", "iframes"):
+            if isinstance(projected.get(frame_key), list):
+                projected[frame_key] = _compact_frames(projected[frame_key])
     if operation in {"read", "locate"} and isinstance(result.get("elements"), list):
         elements, omitted = result["elements"], 0
         if result.get("backend") == "android-accessibility" or "package" in result:

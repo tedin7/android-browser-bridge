@@ -262,6 +262,70 @@ class HTTPTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "Unauthorized"):
             api(self.url, device_token, "/api/poll", {"device": "tablet"})
 
+    def test_healthz_reflects_online_companion_a11y_status(self):
+        from urllib.error import HTTPError
+        from urllib.request import urlopen
+        from bridge import PRODUCT_VERSION
+
+        def get_json(path):
+            try:
+                with urlopen(f"{self.url}{path}", timeout=2) as resp:
+                    return resp.status, json.loads(resp.read())
+            except HTTPError as err:
+                return err.code, json.loads(err.read())
+
+        status, body = get_json("/healthz")
+        self.assertEqual(status, 200)
+        self.assertEqual(body, {"ok": True, "version": PRODUCT_VERSION, "a11yDegraded": []})
+
+        code = api(self.url, "a" * 43, "/api/enroll", {"device": "tablet"})["code"]
+        device_token = api(self.url, "", "/api/pair", {"code": code})["token"]
+        api(self.url, device_token, "/api/poll", {"device": "tablet", "version": "companion-0.2.5", "a11y": True, "displayCount": 2})
+        status, body = get_json("/healthz")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["a11yDegraded"], [])
+
+        api(self.url, device_token, "/api/poll", {"device": "tablet", "version": "companion-0.2.5", "a11y": False, "displayCount": 0})
+        status, body = get_json("/healthz")
+        self.assertEqual(status, 503)
+        self.assertEqual(body, {"ok": False, "version": PRODUCT_VERSION, "a11yDegraded": ["tablet"]})
+
+        # /health remains unchanged.
+        h_status, h_body = get_json("/health")
+        self.assertEqual(h_status, 200)
+        self.assertEqual(h_body, {"ok": True, "version": PRODUCT_VERSION})
+
+        api(self.url, device_token, "/api/poll", {"device": "tablet", "version": "companion-0.2.5", "a11y": True, "displayCount": 1})
+        status, body = get_json("/healthz")
+        self.assertEqual(status, 200)
+        self.assertEqual(body["a11yDegraded"], [])
+
+
+class NativeContractTests(unittest.TestCase):
+    def test_native_batch_and_scroll_argument_validation(self):
+        from bridge import validate_native_arguments
+        validate_native_arguments("scroll", {"direction": "down", "distance": 0.6})
+        validate_native_arguments("batch", {
+            "package": "org.example.app",
+            "steps": [
+                {"op": "click", "args": {"name": "Search", "settleMs": 200}},
+                {"op": "fill", "args": {"name": "Query", "value": "hello"}},
+                {"op": "scroll", "args": {"direction": "down"}},
+            ],
+        })
+        for op, bad_args in [
+            ("scroll", {"direction": "diagonal"}),
+            ("scroll", {"distance": 1.5}),
+            ("click", {"settleMs": 3000}),
+            ("click", {"steps": []}),
+            ("batch", {"steps": []}),
+            ("batch", {"steps": [{"op": "read", "args": {}}] * 16}),
+            ("batch", {"steps": [{"op": "batch", "args": {"steps": [{"op": "read", "args": {}}]}}]}),
+            ("batch", {"steps": [{"op": "click", "args": {"selector": "#x"}}]}),
+        ]:
+            with self.assertRaises(ValueError):
+                validate_native_arguments(op, bad_args)
+
 
 if __name__ == "__main__":
     unittest.main()

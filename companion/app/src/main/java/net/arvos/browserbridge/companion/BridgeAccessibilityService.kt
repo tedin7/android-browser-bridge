@@ -7,61 +7,100 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Intent
 import android.graphics.Path
+import android.graphics.Rect
+import android.graphics.Region
+import android.graphics.RegionIterator
 import android.os.Build
 import android.os.Bundle
-import android.os.SystemClock
-import android.graphics.Rect
 import android.os.Handler
-import android.os.Looper
+import android.os.HandlerThread
+import android.os.SystemClock
 import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.locks.ReentrantLock
 
 class BridgeAccessibilityService : AccessibilityService() {
     companion object {
-        const val VERSION = "0.2.5-experimental"
+        const val VERSION = "0.2.6-experimental"
         /** True while Android has this service bound in this process; the most direct evidence it is enabled. */
         val connected = AtomicBoolean(false)
     }
     private val alive = AtomicBoolean(false)
-    private val main = Handler(Looper.getMainLooper())
+    private var a11yThread: HandlerThread? = null
+    private var a11yHandler: Handler? = null
+    private var gestureThread: HandlerThread? = null
+    private var gestureHandler: Handler? = null
     private lateinit var state: ConnectionState
     private val session = java.util.UUID.randomUUID().toString()
-    private var epoch = 0L
+    private val epoch = AtomicLong(0L)
     private var refCounter = 0L
     private val references = mutableMapOf<String, Pair<AccessibilityNodeInfo, String>>()
     private var worker: Thread? = null
-    /** Main thread only: evidence captured just before the last write, consumed by its verification. */
+    private val settleLock = ReentrantLock()
+    private val settleCondition = settleLock.newCondition()
+    private val lastEventAtMs = ConcurrentHashMap<Int, Long>()
+    private var consecutiveUnverifiedTaps = 0
+    /** A11y thread only: evidence captured just before the last write, consumed by its verification. */
     private var pendingVerification: PendingVerification? = null
-    private class PendingVerification(val operation: String, val target: String, val windowId: Int, val node: AccessibilityNodeInfo?, val before: Policy.Observation, val value: String?)
+    private class PendingVerification(val operation: String, val target: String, val windowId: Int, val displayId: Int, val transitionFloorMs: Long, val node: AccessibilityNodeInfo?, val before: Policy.Observation, val value: String?)
     private class Target(val root: AccessibilityNodeInfo, val packageName: String, val window: AccessibilityWindowInfo?)
 
     override fun onServiceConnected() {
         state = ConnectionState(this)
         connected.set(true)
+        a11yThread = HandlerThread("bridge-a11y").apply { start() }
+        a11yHandler = Handler(a11yThread!!.looper)
+        gestureThread = HandlerThread("bridge-gesture").apply { start() }
+        gestureHandler = Handler(gestureThread!!.looper)
         // Android enabling the service is separate from the app's remote-control consent.
         if (alive.compareAndSet(false, true)) worker = Thread({ runConnection() }, "bridge-native-serial").apply { start() }
     }
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
-        if (event?.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) { epoch++; references.clear() }
+        val type = event?.eventType ?: return
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED) {
+            epoch.incrementAndGet()
+            synchronized(references) { references.clear() }
+        }
+        if (type == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED ||
+            type == AccessibilityEvent.TYPE_WINDOWS_CHANGED ||
+            type == AccessibilityEvent.TYPE_VIEW_SCROLLED) {
+            val displayId = if (Build.VERSION.SDK_INT >= 30) event.displayId else 0
+            val now = SystemClock.elapsedRealtime()
+            lastEventAtMs[displayId] = now
+            if (displayId != 0) lastEventAtMs[0] = now
+            settleLock.lock()
+            try {
+                settleCondition.signalAll()
+            } finally {
+                settleLock.unlock()
+            }
+        }
     }
     override fun onInterrupt() { if (::state.isInitialized) { state.enabled = false; state.status = "Interrupted: control stopped" } }
     override fun onDestroy() {
         alive.set(false); connected.set(false); worker?.interrupt()
+        a11yThread?.quitSafely(); a11yThread = null; a11yHandler = null
+        gestureThread?.quitSafely(); gestureThread = null; gestureHandler = null
         if (::state.isInitialized) { state.enabled = false; state.status = "Accessibility service stopped" }
         ControlNotifications.cancel(getSystemService(NotificationManager::class.java))
         super.onDestroy()
     }
     private fun pause(milliseconds: Long) { try { Thread.sleep(milliseconds) } catch (_: InterruptedException) { } }
     private fun <T> onMain(timeoutMs: Long, block: () -> T): T? {
+        val handler = a11yHandler ?: return null
         val task = FutureTask<T> { block() }
-        main.post(task)
+        handler.post(task)
         return try { task.get(timeoutMs.coerceAtLeast(1), TimeUnit.MILLISECONDS) } catch (_: Exception) { task.cancel(false); null }
     }
     private fun runConnection() {
@@ -97,14 +136,32 @@ class BridgeAccessibilityService : AccessibilityService() {
                     continue
                 }
                 if (!state.enabled) continue
-                val response = BrokerTransport.request(origin, "/api/poll", JSONObject().put("device", device).put("version", "companion-$VERSION").put("waitMs", 15000), token)
+                var a11yOk = true
+                val displays = try {
+                    val wins = onMain(1000) { allWindows() }
+                    if (wins == null) { a11yOk = false; 0 }
+                    else if (Build.VERSION.SDK_INT >= 30) wins.map { it.displayId }.distinct().size.coerceAtLeast(1)
+                    else 1
+                } catch (_: Exception) {
+                    a11yOk = false
+                    0
+                }
+                val response = BrokerTransport.request(origin, "/api/poll", JSONObject().put("device", device).put("version", "companion-$VERSION").put("waitMs", 15000).put("a11y", a11yOk).put("displayCount", displays), token)
                 backoff = 1000; state.status = "Connected: waiting for an authorized command"
                 val command = response.optJSONObject("command") ?: continue
                 val id = command.getString("id")
                 val operation = command.optString("op")
                 val args = command.optJSONObject("args") ?: JSONObject()
-                val needsApproval = operation in Policy.writes
-                val prepared = if (operation == "capabilities") null else prepareTarget(operation, args)
+                val stepOps = if (operation == "batch") {
+                    val steps = args.optJSONArray("steps")
+                    (0 until (steps?.length() ?: 0)).mapNotNull { steps?.optJSONObject(it)?.optString("op") }
+                } else emptyList()
+                val needsApproval = if (operation == "batch") Policy.batchNeedsApproval(stepOps) else operation in Policy.writes
+                val prepareArgs = if (operation == "batch" && args.optString("package").isBlank()) {
+                    val firstPkg = args.optJSONArray("steps")?.optJSONObject(0)?.optJSONObject("args")?.optString("package")?.trim().orEmpty()
+                    if (firstPkg.isNotEmpty()) JSONObject(args.toString()).put("package", firstPkg) else args
+                } else args
+                val prepared = if (operation == "capabilities") null else prepareTarget(operation, prepareArgs)
                 val preparationFailure = prepared?.optJSONObject("error")?.let { prepared }
                 val target = prepared?.optString("package") ?: ""
                 val localApprovalFailure = preparationFailure ?: if (needsApproval) awaitApproval(command, connection, target) else null
@@ -126,14 +183,49 @@ class BridgeAccessibilityService : AccessibilityService() {
                         }
                     }
                 }
-                main.post(task)
+                a11yHandler?.post(task) ?: task.cancel(false)
                 val payload = JSONObject().put("device", device).put("id", id)
                 try {
-                    val result = task.get(5, TimeUnit.SECONDS)
+                    val result = task.get(if (operation == "batch") 30 else 5, TimeUnit.SECONDS)
                     if (result.optBoolean("executed")) {
-                        // Let the app react, then compare the screen with the evidence taken before the action.
-                        pause(if (operation == "back") 700 else 500)
-                        onMain(2000) { verifyPending(result) } ?: result.put("verified", false).put("effect", "observation_unavailable")
+                        // Event-driven settle + adaptive verification.
+                        val verifyOp = result.optString("_verifyOp", operation).ifEmpty { operation }
+                        result.remove("_verifyOp")
+                        val settleTarget = result.optString("package", target)
+                        val pendingDisplay = onMain(500) { pendingVerification?.displayId ?: 0 } ?: 0
+                        val transitionFloor = onMain(500) { pendingVerification?.transitionFloorMs ?: 0L } ?: 0L
+                        val maxWait = if (verifyOp == "back") 700L else 500L
+                        var elapsedMs = awaitUiSettle(pendingDisplay, settleTarget, maxWait, transitionFloor)
+                        var verifiedResult = onMain(2000) { verifyPending(JSONObject(), consume = false, delayMs = elapsedMs) }
+                        if (verifiedResult == null || !verifiedResult.optBoolean("verified")) {
+                            pause(120)
+                            elapsedMs += 120L
+                            verifiedResult = onMain(2000) { verifyPending(JSONObject(), consume = true, delayMs = elapsedMs) }
+                        } else {
+                            onMain(1000) { pendingVerification = null }
+                        }
+                        if (verifiedResult != null) {
+                            for (key in verifiedResult.keys()) result.put(key, verifiedResult.get(key))
+                        } else {
+                            onMain(1000) { pendingVerification = null }
+                            result.put("verified", false).put("effect", "observation_unavailable")
+                        }
+                        val wasScreenTap = result.optString("method") in setOf("screen_tap", "screen_tap_fallback")
+                        val isVerified = result.optBoolean("verified")
+                        if (wasScreenTap && !isVerified) {
+                            consecutiveUnverifiedTaps++
+                            if (consecutiveUnverifiedTaps >= 2) {
+                                consecutiveUnverifiedTaps = 0
+                                val tapPt = result.optJSONObject("tapPoint")
+                                val cx = tapPt?.optInt("x", 500) ?: 500
+                                val cy = tapPt?.optInt("y", 500) ?: 500
+                                onMain(1500) { dispatchTwoFingerRecovery(cx, cy, pendingDisplay) }
+                            }
+                        } else {
+                            consecutiveUnverifiedTaps = 0
+                        }
+                    } else {
+                        result.remove("_verifyOp")
                     }
                     payload.put("result", result)
                 }
@@ -156,10 +248,52 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
 
     // ---- Target windows: the allowed app may be visible without keyboard focus (split screen). ----
-    private fun allWindows(): List<AccessibilityWindowInfo> = try { windows ?: emptyList() } catch (_: Exception) { emptyList() }
+    private fun allWindows(): List<AccessibilityWindowInfo> = try {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val byDisplay = windowsOnAllDisplays
+            val result = mutableListOf<AccessibilityWindowInfo>()
+            for (i in 0 until byDisplay.size()) {
+                byDisplay.valueAt(i)?.let { result.addAll(it) }
+            }
+            result
+        } else {
+            windows ?: emptyList()
+        }
+    } catch (_: Exception) { emptyList() }
+    private fun getWindowRoot(window: AccessibilityWindowInfo): AccessibilityNodeInfo? = try {
+        if (Build.VERSION.SDK_INT >= 33) window.getRoot(AccessibilityNodeInfo.FLAG_PREFETCH_DESCENDANTS_HYBRID) else window.root
+    } catch (_: Exception) { window.root }
+    private val webBrowserPackages = setOf(
+        "org.mozilla.fenix", "org.mozilla.firefox", "com.android.chrome",
+        "com.chrome.beta", "com.chrome.dev", "com.microsoft.emmx", "com.brave.browser"
+    )
+    private fun awaitUiSettle(displayId: Int, targetPkg: String, maxMs: Long, transitionFloorMs: Long = 0L): Long {
+        val isWeb = targetPkg in webBrowserPackages || targetPkg.contains("webview", ignoreCase = true)
+        val quietMs = if (isWeb) 450L else 200L
+        val effectiveMax = maxOf(maxMs, transitionFloorMs).coerceAtMost(3000L)
+        val start = SystemClock.elapsedRealtime()
+        val deadline = start + effectiveMax
+        val floorDeadline = start + transitionFloorMs.coerceIn(0L, 1500L)
+        settleLock.lock()
+        try {
+            while (true) {
+                val now = SystemClock.elapsedRealtime()
+                if (now >= deadline) break
+                val last = lastEventAtMs[displayId] ?: start
+                val quietUntil = maxOf(last + quietMs, floorDeadline)
+                if (now >= quietUntil) break
+                val waitMs = minOf(quietUntil - now, deadline - now).coerceAtLeast(1L)
+                settleCondition.await(waitMs, TimeUnit.MILLISECONDS)
+            }
+        } catch (_: InterruptedException) {
+        } finally {
+            settleLock.unlock()
+        }
+        return SystemClock.elapsedRealtime() - start
+    }
     private fun resolveTarget(requested: String?): Target? {
         val apps = allWindows().filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
-            .mapNotNull { window -> window.root?.let { root -> Target(root, root.packageName?.toString() ?: "", window) } }
+            .mapNotNull { window -> getWindowRoot(window)?.let { root -> Target(root, root.packageName?.toString() ?: "", window) } }
         if (!requested.isNullOrEmpty()) return apps.firstOrNull { it.packageName == requested && it.window?.isActive == true } ?: apps.firstOrNull { it.packageName == requested }
         val active = rootInActiveWindow
         val activePackage = active?.packageName?.toString() ?: ""
@@ -320,7 +454,8 @@ class BridgeAccessibilityService : AccessibilityService() {
     }
     private fun traits(node: AccessibilityNodeInfo) = NativeTreePolicy.Traits(
         node.packageName?.toString() ?: "", node.windowId, node.isVisibleToUser, node.isEnabled,
-        node.isPassword, node.isClickable, if (node.isPassword || !node.isVisibleToUser) "" else Policy.accessibleLabel(node.contentDescription, node.text, node.hintText))
+        node.isPassword, node.isClickable, if (node.isPassword || !node.isVisibleToUser) "" else Policy.accessibleLabel(node.contentDescription, node.text, node.hintText),
+        node.className?.toString() ?: "")
     private fun label(node: AccessibilityNodeInfo): String {
         if (node.isPassword || !node.isVisibleToUser) return ""
         val direct = Policy.accessibleLabel(node.contentDescription, node.text, node.hintText)
@@ -330,9 +465,11 @@ class BridgeAccessibilityService : AccessibilityService() {
         }
     }
     private fun descriptor(node: AccessibilityNodeInfo): JSONObject {
-        val ref = "native-$session-$epoch-${++refCounter}"
-        if (references.size >= 1000) references.clear()
-        references[ref] = Pair(AccessibilityNodeInfo.obtain(node), fingerprint(node))
+        val ref = "native-$session-${epoch.get()}-${++refCounter}"
+        synchronized(references) {
+            if (references.size >= 1000) references.clear()
+            references[ref] = Pair(AccessibilityNodeInfo.obtain(node), fingerprint(node))
+        }
         val bounds = Rect(); node.getBoundsInScreen(bounds)
         val result = JSONObject().put("ref", ref).put("role", role(node)).put("accessibleName", label(node)).put("visible", node.isVisibleToUser).put("enabled", node.isEnabled)
             .put("value", if (node.isPassword || !node.isEditable) JSONObject.NULL else node.text?.toString()?.take(2000) ?: "")
@@ -363,13 +500,13 @@ class BridgeAccessibilityService : AccessibilityService() {
         val targetText = if (present && !node!!.isPassword) node.text?.toString() ?: "" else null
         return Policy.Observation(signature, Integer.toHexString(tree.toString().hashCode()) + ":" + tree.length, targetState, targetText)
     }
-    private fun verifyPending(result: JSONObject): JSONObject {
+    private fun verifyPending(result: JSONObject, consume: Boolean = true, delayMs: Long? = null): JSONObject {
         val pending = pendingVerification ?: return result.put("verified", false).put("effect", "observation_unavailable")
-        pendingVerification = null
         val after = observe(pending.target, pending.windowId, pending.node)
         val verdict = Policy.verify(pending.operation, pending.before, after, pending.value)
+        if (verdict.verified || consume) pendingVerification = null
         result.put("verified", verdict.verified).put("effect", verdict.effect)
-            .put("verification", JSONObject().put("method", "accessibility_tree_comparison").put("delayMs", if (pending.operation == "back") 700 else 500)
+            .put("verification", JSONObject().put("method", "accessibility_tree_comparison").put("delayMs", delayMs ?: if (pending.operation == "back") 700L else 500L)
                 .put("meaning", if (pending.operation == "fill") "The control now holds exactly the requested value" else "The app's visible state changed after the action; confirm task-specific outcomes with read"))
         result.put("nextSteps", JSONArray().put(if (verdict.verified) "Read the app only if the task needs its new content" else "No visible change was observed. Read the app before deciding whether to repeat; the action may have had a delayed or invisible effect"))
         return result
@@ -392,27 +529,161 @@ class BridgeAccessibilityService : AccessibilityService() {
         }
         return found
     }
+    private fun toPolicyWindow(window: AccessibilityWindowInfo): Policy.Window = Policy.Window(
+        window.id, window.layer, windowBox(window), window.type,
+        window.root?.packageName?.toString() ?: "", window.isFocused, window.isActive,
+        if (Build.VERSION.SDK_INT >= 30) window.displayId else 0
+    )
+    private fun dispatchGestureSync(gesture: GestureDescription, timeoutMs: Long = 2000L): Boolean {
+        val handler = gestureHandler ?: return dispatchGesture(gesture, null, null)
+        val future = CompletableFuture<Boolean>()
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) { future.complete(true) }
+            override fun onCancelled(gestureDescription: GestureDescription?) { future.complete(false) }
+        }
+        if (!dispatchGesture(gesture, callback, handler)) return false
+        return try { future.get(timeoutMs.coerceAtLeast(1L), TimeUnit.MILLISECONDS) } catch (_: Exception) { false }
+    }
+    private fun dispatchTwoFingerRecovery(cx: Int, cy: Int, displayId: Int = 0) {
+        val p1 = Path().apply { moveTo((cx - 40).coerceAtLeast(1).toFloat(), cy.coerceAtLeast(1).toFloat()) }
+        val p2 = Path().apply { moveTo((cx + 40).coerceAtLeast(2).toFloat(), cy.coerceAtLeast(1).toFloat()) }
+        val builder = GestureDescription.Builder()
+            .addStroke(GestureDescription.StrokeDescription(p1, 0L, 40L))
+            .addStroke(GestureDescription.StrokeDescription(p2, 0L, 40L))
+        if (Build.VERSION.SDK_INT >= 30) builder.setDisplayId(displayId)
+        dispatchGestureSync(builder.build(), 1000L)
+    }
+    private fun buildGesture(path: Path, durationMs: Long, window: AccessibilityWindowInfo): GestureDescription {
+        val builder = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, durationMs))
+        if (Build.VERSION.SDK_INT >= 30) builder.setDisplayId(window.displayId)
+        return builder.build()
+    }
+    private fun coveringWindows(points: List<Pair<Int, Int>>, window: AccessibilityWindowInfo, all: List<AccessibilityWindowInfo>): List<Policy.Window> {
+        val target = toPolicyWindow(window)
+        val allPolicy = all.map { toPolicyWindow(it) }
+        return points.flatMap { pt ->
+            Policy.covering(pt, target, allPolicy).filter { cover ->
+                Policy.blocks(pt, contentAt(all.first { it.id == cover.id }, pt), cover)
+            }
+        }.distinctBy { it.id }
+    }
+    private fun recordCovering(covering: List<Policy.Window>, all: List<AccessibilityWindowInfo>, window: AccessibilityWindowInfo, problem: JSONObject) {
+        problem.put("reason", "covered").put("coveringWindows", JSONArray(covering.map { cover ->
+            val info = all.first { it.id == cover.id }
+            JSONObject().put("type", info.type).put("layer", info.layer).put("title", info.title?.toString()?.take(80) ?: JSONObject.NULL)
+                .put("package", info.root?.packageName?.toString() ?: JSONObject.NULL).put("bounds", Rect().also { info.getBoundsInScreen(it) }.toShortString())
+        })).put("targetLayer", window.layer)
+    }
+    private fun findUnobstructedPoint(nodeBox: Policy.Box, target: Policy.Window, covering: List<Policy.Window>, all: List<AccessibilityWindowInfo>, centre: Pair<Int, Int>): Pair<Int, Int>? {
+        val occluderBoxes = mutableListOf<Policy.Box>()
+        for (cover in covering) {
+            val info = all.firstOrNull { it.id == cover.id } ?: continue
+            val nodes = contentAt(info, centre)
+            if (Policy.isOccludingChrome(cover) || nodes == null) {
+                occluderBoxes.add(cover.bounds)
+            } else {
+                val blocking = nodes.filter { it.visible && (it.interactive || it.labelled) }.map { it.bounds }
+                if (blocking.isNotEmpty()) occluderBoxes.addAll(blocking) else occluderBoxes.add(cover.bounds)
+            }
+        }
+        val visible = nodeBox.intersect(target.bounds)
+        if (visible.empty) return null
+        if (Build.VERSION.SDK_INT >= 30) {
+            val region = Region(visible.left, visible.top, visible.right, visible.bottom)
+            for (occ in occluderBoxes) {
+                if (!occ.empty) region.op(occ.left, occ.top, occ.right, occ.bottom, Region.Op.DIFFERENCE)
+            }
+            val iter = RegionIterator(region)
+            val r = Rect()
+            var bestRect: Rect? = null
+            var bestArea = 0L
+            while (iter.next(r)) {
+                val w = r.right - r.left
+                val h = r.bottom - r.top
+                if (w >= 8 && h >= 8) {
+                    val area = w.toLong() * h.toLong()
+                    if (area > bestArea) {
+                        bestArea = area
+                        bestRect = Rect(r)
+                    }
+                }
+            }
+            if (bestRect != null) return Pair(bestRect.left + bestRect.width() / 2, bestRect.top + bestRect.height() / 2)
+        }
+        return Policy.bestUnobstructedPoint(nodeBox, target, occluderBoxes)
+    }
     /** Returns the tapped point, or fills [problem] with why no tap was sent. */
     private fun tap(node: AccessibilityNodeInfo, window: AccessibilityWindowInfo?, problem: JSONObject): Pair<Int, Int>? {
         if (window == null) { problem.put("reason", "target_window_unknown"); return null }
         val bounds = Rect(); node.getBoundsInScreen(bounds)
-        val target = Policy.Window(window.id, window.layer, windowBox(window))
-        val point = Policy.tapCentre(box(bounds), target) ?: run { problem.put("reason", "off_window"); return null }
+        val target = toPolicyWindow(window)
+        var nodeBox = box(bounds)
+        var centre = Policy.tapCentre(nodeBox, target)
+        if (centre == null) {
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+            pause(120)
+            node.refresh()
+            node.getBoundsInScreen(bounds)
+            nodeBox = box(bounds)
+            centre = Policy.tapCentre(nodeBox, target) ?: run { problem.put("reason", "off_window"); return null }
+        }
         val all = allWindows()
-        val covering = Policy.covering(point, target, all.map { Policy.Window(it.id, it.layer, windowBox(it)) })
-            .filter { cover -> Policy.blocks(point, contentAt(all.first { it.id == cover.id }, point)) }
+        var point = centre
+        val covering = coveringWindows(listOf(point), window, all)
         if (covering.isNotEmpty()) {
-            problem.put("reason", "covered").put("coveringWindows", JSONArray(covering.map { cover ->
-                val info = all.first { it.id == cover.id }
-                JSONObject().put("type", info.type).put("layer", info.layer).put("title", info.title?.toString()?.take(80) ?: JSONObject.NULL)
-                    .put("package", info.root?.packageName?.toString() ?: JSONObject.NULL).put("bounds", Rect().also { info.getBoundsInScreen(it) }.toShortString())
-            })).put("targetLayer", window.layer)
-            return null
+            val alt = findUnobstructedPoint(nodeBox, target, covering, all, point)
+            if (alt == null || coveringWindows(listOf(alt), window, all).isNotEmpty()) {
+                recordCovering(covering, all, window, problem); return null
+            }
+            point = alt
         }
         val path = Path().apply { moveTo(point.first.toFloat(), point.second.toFloat()) }
-        val gesture = GestureDescription.Builder().addStroke(GestureDescription.StrokeDescription(path, 0, 60)).build()
-        if (!dispatchGesture(gesture, null, null)) { problem.put("reason", "gesture_rejected_by_android"); return null }
+        if (!dispatchGestureSync(buildGesture(path, 60L, window), 1500L)) { problem.put("reason", "gesture_rejected_by_android"); return null }
         return point
+    }
+    /** Performs a directional swipe inside [bounds] clipped to [window], or fills [problem]. */
+    private fun swipe(bounds: Policy.Box, window: AccessibilityWindowInfo?, direction: String, distanceFraction: Double, problem: JSONObject): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
+        if (window == null) { problem.put("reason", "target_window_unknown"); return null }
+        val points = Policy.scrollSwipePoints(bounds.intersect(windowBox(window)), direction, distanceFraction)
+            ?: run { problem.put("reason", "off_window"); return null }
+        val all = allWindows()
+        val covering = coveringWindows(listOf(points.first, points.second), window, all)
+        if (covering.isNotEmpty()) { recordCovering(covering, all, window, problem); return null }
+        val path = Path().apply {
+            moveTo(points.first.first.toFloat(), points.first.second.toFloat())
+            lineTo(points.second.first.toFloat(), points.second.second.toFloat())
+        }
+        if (direction == "up" || direction == "down") {
+            val handler = gestureHandler
+            if (handler != null) {
+                val dragStroke = GestureDescription.StrokeDescription(path, 0L, 250L, true)
+                val dragBuilder = GestureDescription.Builder().addStroke(dragStroke)
+                if (Build.VERSION.SDK_INT >= 30) dragBuilder.setDisplayId(window.displayId)
+                val future = CompletableFuture<Boolean>()
+                val dragCallback = object : GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        val holdPath = Path().apply { moveTo(points.second.first.toFloat(), points.second.second.toFloat()) }
+                        val holdStroke = dragStroke.continueStroke(holdPath, 0L, 130L, false)
+                        val holdBuilder = GestureDescription.Builder().addStroke(holdStroke)
+                        if (Build.VERSION.SDK_INT >= 30) holdBuilder.setDisplayId(window.displayId)
+                        val holdCallback = object : GestureResultCallback() {
+                            override fun onCompleted(g: GestureDescription?) { future.complete(true) }
+                            override fun onCancelled(g: GestureDescription?) { future.complete(false) }
+                        }
+                        if (!dispatchGesture(holdBuilder.build(), holdCallback, handler)) future.complete(false)
+                    }
+                    override fun onCancelled(gestureDescription: GestureDescription?) { future.complete(false) }
+                }
+                if (!dispatchGesture(dragBuilder.build(), dragCallback, handler)) {
+                    problem.put("reason", "gesture_rejected_by_android"); return null
+                }
+                val ok = try { future.get(2500L, TimeUnit.MILLISECONDS) } catch (_: Exception) { false }
+                if (!ok) { problem.put("reason", "gesture_rejected_by_android"); return null }
+                return points
+            }
+        }
+        if (!dispatchGestureSync(buildGesture(path, 250L, window), 2000L)) { problem.put("reason", "gesture_rejected_by_android"); return null }
+        return points
     }
 
     private fun execute(operation: String, args: JSONObject, requested: String?): JSONObject {
@@ -430,8 +701,10 @@ class BridgeAccessibilityService : AccessibilityService() {
                 .put("appSessionApproval", JSONObject().put("maxSeconds", 600).put("scope", "exact package and connection").put("persistent", false).put("active", sessionGrant != null).put("targetPackage", sessionGrant?.target ?: JSONObject.NULL).put("remainingSeconds", sessionGrant?.let { ((it.expiresAtElapsed - SystemClock.elapsedRealtime()).coerceAtLeast(0) + 999) / 1000 } ?: 0))
                 .put("targetSelection", "args.package, else the focused allowed app, else the only visible allowed app (split screen)")
                 .put("autoForeground", true).put("tapFallback", true).put("postActionVerification", true).put("workflowLeases", false)
+                .put("batch", true).put("scrollDirections", JSONArray(listOf("up", "down", "left", "right")))
                 .put("limits", JSONObject().put("maxNodes",1000).put("maxElements",50).put("textLimit",4000).put("shareBytes",1048576))
         }
+        if (operation == "batch") return executeBatch(args, requested)
         val target = resolveTarget(requested) ?: return denied("NO_ALLOWED_WINDOW", "No allowed app is visible. Pass args.package to open one automatically").apply {
             getJSONObject("error").put("foregroundPackage", focusedPackage()).put("allowedPackages", allowedPackages)
         }
@@ -445,17 +718,46 @@ class BridgeAccessibilityService : AccessibilityService() {
             if (focusedPackage() != current) return denied("CONTEXT_CHANGED", "Back reaches the focused app only; $current lost focus. No action was performed")
             val before = observe(current, root.windowId, null)
             val executed = performGlobalAction(GLOBAL_ACTION_BACK)
-            if (executed && before != null) pendingVerification = PendingVerification(operation, current, root.windowId, null, before, null)
+            val dispId = if (Build.VERSION.SDK_INT >= 30) target.window?.displayId ?: 0 else 0
+            val transMs = if (Build.VERSION.SDK_INT >= 34) target.window?.transitionTimeMillis ?: 0L else 0L
+            if (executed && before != null) pendingVerification = PendingVerification(operation, current, root.windowId, dispId, transMs, null, before, null)
             return JSONObject().put("executed", executed).put("package", current).put("verified", false)
         }
         if (operation == "press") return pressEnter(args, current, root)
+        val direction = if (operation == "scroll" && args.has("direction")) args.optString("direction").trim() else ""
+        if (operation == "scroll" && args.has("direction") && direction !in setOf("up", "down", "left", "right"))
+            return denied("INVALID_ARGUMENT", "direction must be up, down, left, or right")
+        val distanceFraction = if (operation == "scroll" && args.has("distance")) args.optDouble("distance", 0.5) else 0.5
+        val hasTargetSelector = listOf("ref", "name", "label", "role", "textQuery").any { args.has(it) }
+        if (operation == "scroll" && direction.isNotEmpty() && !hasTargetSelector) {
+            val before = observe(current, root.windowId, null)
+            val swipeProblem = JSONObject()
+            val winBounds = target.window?.let { windowBox(it) } ?: Policy.Box(0, 0, 0, 0)
+            val swiped = swipe(winBounds, target.window, direction, distanceFraction, swipeProblem)
+                ?: return denied("ACTION_NOT_EXECUTED", "Could not perform directional scroll swipe on window").apply {
+                    getJSONObject("error").put("scroll", swipeProblem)
+                }
+            val dispId = if (Build.VERSION.SDK_INT >= 30) target.window?.displayId ?: 0 else 0
+            val transMs = if (Build.VERSION.SDK_INT >= 34) target.window?.transitionTimeMillis ?: 0L else 0L
+            if (before != null) pendingVerification = PendingVerification("scroll", current, root.windowId, dispId, transMs, null, before, null)
+            return JSONObject().put("executed", true).put("package", current).put("method", "gesture_swipe")
+                .put("direction", direction).put("verified", false)
+        }
         val queue = ArrayDeque<AccessibilityNodeInfo>(); queue.add(root)
         val nodes = mutableListOf<AccessibilityNodeInfo>()
+        var webViewRetried = false
         while (queue.isNotEmpty() && nodes.size < 1000) {
             val node = queue.removeFirst(); nodes.add(node)
+            if (!webViewRetried && node.childCount == 0 && node.className?.toString() == "android.webkit.WebView") {
+                webViewRetried = true
+                pause(150)
+                node.refresh()
+            }
             for (i in 0 until node.childCount) node.getChild(i)?.let { queue.add(it) }
         }
         val complete = queue.isEmpty()
+        val force = args.optBoolean("force", false)
+        val density = resources.displayMetrics.density
         if (operation == "read") {
             if (listOf("ref", "name", "label", "role", "textQuery").any { args.has(it) }) return denied("UNSUPPORTED_TARGET", "Use locate then inspect for a targeted native observation")
             val limit = Policy.bounded(args.optInt("textLimit", 2000), 0, 4000)
@@ -470,22 +772,35 @@ class BridgeAccessibilityService : AccessibilityService() {
                 if (observedText.length > limit || value.length > remaining) { textTruncated = true; break }
             }
             val text = observedText.toString()
-            val controls = nodes.filter { it.packageName?.toString() == current && it.windowId == root.windowId && it.isVisibleToUser && !it.isPassword && (it.isClickable || it.isCheckable || it.isEditable || it.isScrollable) }
+            val controls = nodes.filter {
+                it.packageName?.toString() == current && it.windowId == root.windowId && it.isVisibleToUser && !it.isPassword &&
+                    (it.isClickable || it.isCheckable || it.isEditable || it.isScrollable) &&
+                    (force || !Policy.isMicroTarget(Rect().also { r -> it.getBoundsInScreen(r) }.let { r -> box(r) }, density))
+            }
+            val labeledCount = nodes.count {
+                it.packageName?.toString() == current && it.windowId == root.windowId && it.isVisibleToUser && !it.isPassword && label(it).isNotEmpty()
+            }
+            val winBounds = target.window?.let { windowBox(it) } ?: Policy.Box(0, 0, 0, 0)
+            val winArea = (winBounds.right - winBounds.left).toLong() * (winBounds.bottom - winBounds.top).toLong()
             val max = Policy.bounded(args.optInt("maxElements", 20), 0, 50)
-            return JSONObject().put("backend", "android-accessibility").put("package", current).put("focused", focusedPackage() == current).put("documentId", "native-$session-$epoch")
+            val readResult = JSONObject().put("backend", "android-accessibility").put("package", current).put("focused", focusedPackage() == current).put("documentId", "native-$session-${epoch.get()}")
                 .put("complete", complete).put("text", text.take(limit)).put("textLength", text.length).put("textLengthExact", !textTruncated && complete).put("textTruncated", textTruncated || !complete)
                 .put("elementCount", controls.size).put("truncated", controls.size > max || !complete)
                 .put("elements", JSONArray(controls.take(max).map { descriptor(it) }))
+            if (winArea >= 200_000L && labeledCount < 3) readResult.put("uncertainTree", true)
+            return readResult
         }
         val ref = args.optString("ref")
         val matches = if (ref.isNotEmpty()) {
-            val recorded = references[ref] ?: return denied("STALE_REFERENCE", "Locate the control again before acting")
+            val recorded = synchronized(references) { references[ref] } ?: return denied("STALE_REFERENCE", "Locate the control again before acting")
             if (!recorded.first.refresh() || fingerprint(recorded.first) != recorded.second || recorded.first.packageName?.toString() != current || recorded.first.windowId != root.windowId) return denied("STALE_REFERENCE", "The control changed; locate and inspect it again")
             listOf(recorded.first)
         } else nodes.filter { node ->
             val exact = args.optBoolean("exact", true)
             fun match(key: String, actual: String): Boolean = !args.has(key) || if (exact) actual == args.getString(key) else actual.contains(args.getString(key), ignoreCase = true)
-            node.packageName?.toString() == current && node.windowId == root.windowId && node.isVisibleToUser && !node.isPassword && match("name", if (args.has("name")) label(node) else "") && match("label", if (args.has("label")) label(node) else "") && match("textQuery", node.text?.toString() ?: "") && match("role", role(node))
+            node.packageName?.toString() == current && node.windowId == root.windowId && node.isVisibleToUser && !node.isPassword &&
+                (force || !Policy.isMicroTarget(Rect().also { r -> node.getBoundsInScreen(r) }.let { r -> box(r) }, density)) &&
+                match("name", if (args.has("name")) label(node) else "") && match("label", if (args.has("label")) label(node) else "") && match("textQuery", node.text?.toString() ?: "") && match("role", role(node))
         }
         if (operation == "locate") return JSONObject().put("package", current).put("elements", JSONArray(matches.filter { !it.isPassword }.take(Policy.bounded(args.optInt("maxElements",20),0,50)).map { descriptor(it) })).put("count", matches.size).put("complete", complete)
         if (!complete && ref.isEmpty()) return denied("OBSERVATION_INCOMPLETE", "Use a confirmed ref from a targeted observation")
@@ -494,7 +809,7 @@ class BridgeAccessibilityService : AccessibilityService() {
         val node = matches.single()
         if (node.packageName?.toString() != current || node.windowId != root.windowId || node.isPassword || !node.isVisibleToUser || !node.isEnabled) return denied("TARGET_UNAVAILABLE", "Choose a visible enabled non-password control")
         if (operation == "inspect") return descriptor(node)
-        if ((operation == "fill" && !node.isEditable) || (operation == "scroll" && !node.isScrollable))
+        if ((operation == "fill" && !node.isEditable) || (operation == "scroll" && !node.isScrollable && direction.isEmpty()))
             return denied("TARGET_NOT_ACTIONABLE", "The matched control does not support this action; inspect another control").apply {
                 getJSONObject("error").put("actionability", "unsupported_target_action").put("resolvedAncestor", false)
             }
@@ -516,14 +831,46 @@ class BridgeAccessibilityService : AccessibilityService() {
         val recheck = resolveTarget(current)
         if (recheck == null || recheck.root.windowId != root.windowId || !Policy.authorized(state.enabled, state.allowed, recheck.packageName, packageName)) return denied("CONTEXT_CHANGED", "Inspect the app before another action")
         if (operation == "fill" && (!args.has("value") || args.optString("value").length > 10000)) return denied("INVALID_ARGUMENT", "Provide a value of at most 10000 characters")
+        if (recheck.window != null) {
+            val nodeRect = Rect().also { node.getBoundsInScreen(it) }
+            if (Policy.tapCentre(box(nodeRect), toPolicyWindow(recheck.window)) == null) {
+                node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_SHOW_ON_SCREEN.id)
+                pause(120)
+                node.refresh()
+            }
+        }
         val before = observe(current, root.windowId, node)
         var tapped: Pair<Int, Int>? = null
+        var tapFallbackUsed = false
+        var swiped: Pair<Pair<Int, Int>, Pair<Int, Int>>? = null
         val tapProblem = JSONObject()
         val executed = when (operation) {
-            "click" -> if (resolution != null) actionNode.isClickable && actionNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
-                else { tapped = tap(node, recheck.window, tapProblem); tapped != null }
-            "fill" -> node.isEditable && args.has("value") && node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, args.getString("value")) })
-            "scroll" -> node.isScrollable && node.performAction(if (args.optDouble("y", 1.0) < 0) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)
+            "click" -> if (resolution != null) {
+                val clicked = actionNode.isClickable && actionNode.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+                if (clicked) true else {
+                    tapped = tap(node, recheck.window, tapProblem)
+                    tapFallbackUsed = tapped != null
+                    tapFallbackUsed
+                }
+            } else { tapped = tap(node, recheck.window, tapProblem); tapped != null }
+            "fill" -> {
+                val value = args.getString("value")
+                val setTextOk = node.isEditable && node.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, Bundle().apply { putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, value) })
+                if (setTextOk) true else if (Build.VERSION.SDK_INT >= 33 && node.isEditable) fillViaInputConnection(node, value) else false
+            }
+            "scroll" -> {
+                val scrollAction = when (direction) {
+                    "down", "right" -> AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                    "up", "left" -> AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                    else -> if (args.optDouble("y", 1.0) < 0) AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD else AccessibilityNodeInfo.ACTION_SCROLL_FORWARD
+                }
+                val scrolled = node.isScrollable && node.performAction(scrollAction)
+                if (scrolled) true else if (direction.isNotEmpty()) {
+                    val nodeBounds = Rect().also { node.getBoundsInScreen(it) }.let { box(it) }
+                    swiped = swipe(nodeBounds, recheck.window, direction, distanceFraction, tapProblem)
+                    swiped != null
+                } else false
+            }
             else -> false
         }
         if (operation == "click" && resolution == null && !executed) return denied("TARGET_NOT_ACTIONABLE", "The control has no clickable ancestor and its centre is covered or off screen. Scroll it into view or dismiss the overlay; for Firefox tabs use the browser device's tabs/foreground operations").apply {
@@ -532,12 +879,73 @@ class BridgeAccessibilityService : AccessibilityService() {
         if (!executed) return denied("ACTION_NOT_EXECUTED", "Android did not report performing the action. Inspect the current control before another request").apply {
             getJSONObject("error").put("actionMayHaveOccurred", true).put("actionability", "platform_action_returned_false")
                 .put("resolvedAncestor", (resolution?.ancestorDepth ?: 0) > 0)
+            if (tapProblem.length() > 0) getJSONObject("error").put("scroll", tapProblem)
         }
-        if (before != null) pendingVerification = PendingVerification(operation, current, root.windowId, node, before, if (operation == "fill") args.getString("value") else null)
-        val result = JSONObject().put("executed", true).put("package", current).put("method", if (tapped != null) "screen_tap" else "accessibility_action")
+        val dispId = if (Build.VERSION.SDK_INT >= 30) recheck.window?.displayId ?: 0 else 0
+        val transMs = if (Build.VERSION.SDK_INT >= 34) recheck.window?.transitionTimeMillis ?: 0L else 0L
+        if (before != null) pendingVerification = PendingVerification(operation, current, root.windowId, dispId, transMs, node, before, if (operation == "fill") args.getString("value") else null)
+        val method = when {
+            tapFallbackUsed -> "screen_tap_fallback"
+            tapped != null -> "screen_tap"
+            swiped != null -> "gesture_swipe"
+            else -> "accessibility_action"
+        }
+        val result = JSONObject().put("executed", true).put("package", current).put("method", method)
             .put("resolvedAncestor", (resolution?.ancestorDepth ?: 0) > 0).put("ancestorDepth", resolution?.ancestorDepth ?: 0).put("verified", false)
+        if (direction.isNotEmpty()) result.put("direction", direction)
         tapped?.let { result.put("tapPoint", JSONObject().put("x", it.first).put("y", it.second)) }
         return result
+    }
+    private fun executeBatch(args: JSONObject, defaultPackage: String?): JSONObject {
+        val steps = args.optJSONArray("steps")
+        if (steps == null || steps.length() !in 1..15) return denied("INVALID_ARGUMENT", "batch requires 1 to 15 steps")
+        for (i in 0 until steps.length()) {
+            val step = steps.optJSONObject(i) ?: return denied("INVALID_ARGUMENT", "batch step $i must be an object")
+            val stepOp = step.optString("op")
+            if (stepOp !in Policy.operations || stepOp == "batch") return denied("INVALID_ARGUMENT", "batch step $i has unsupported op '$stepOp'")
+        }
+        val results = JSONArray()
+        var hasMutated = false
+        var lastMutatingOp: String? = null
+        var lastPackage = defaultPackage
+        for (i in 0 until steps.length()) {
+            if (i > 0) {
+                val prev = steps.getJSONObject(i - 1)
+                val prevOp = prev.optString("op")
+                val prevArgs = prev.optJSONObject("args") ?: JSONObject()
+                val settleMs = if (prevArgs.has("settleMs")) Policy.bounded(prevArgs.optInt("settleMs", 150), 0, 2000).toLong()
+                else if (prevOp in Policy.writes) {
+                    awaitUiSettle(pendingVerification?.displayId ?: 0, lastPackage ?: "", 600L)
+                    0L
+                } else 0L
+                if (settleMs > 0) pause(settleMs)
+            }
+            val step = steps.getJSONObject(i)
+            val stepOp = step.optString("op")
+            val stepArgs = step.optJSONObject("args") ?: JSONObject()
+            val stepPackage = stepArgs.optString("package").trim().ifEmpty { defaultPackage }
+            if (!stepPackage.isNullOrEmpty() && !Policy.validPackage(stepPackage)) {
+                val err = denied("INVALID_ARGUMENT", "package must be an exact Android package name").getJSONObject("error").put("index", i)
+                if (hasMutated) err.put("actionMayHaveOccurred", true)
+                return JSONObject().put("results", results).put("completed", i).put("executed", hasMutated).put("package", lastPackage ?: "").put("_verifyOp", lastMutatingOp ?: "").put("error", err)
+            }
+            if (!stepPackage.isNullOrEmpty() && !Policy.authorized(state.enabled, state.allowed, stepPackage, packageName)) {
+                val err = denied("PACKAGE_NOT_ALLOWED", "Add this app in Browser Bridge Companion (Apps) before controlling it.").getJSONObject("error").put("index", i)
+                if (hasMutated) err.put("actionMayHaveOccurred", true)
+                return JSONObject().put("results", results).put("completed", i).put("executed", hasMutated).put("package", lastPackage ?: "").put("_verifyOp", lastMutatingOp ?: "").put("error", err)
+            }
+            val stepResult = execute(stepOp, stepArgs, stepPackage)
+            if (stepResult.has("error")) {
+                val err = stepResult.getJSONObject("error").put("index", i)
+                if (hasMutated) err.put("actionMayHaveOccurred", true)
+                return JSONObject().put("results", results).put("completed", i).put("executed", hasMutated).put("package", lastPackage ?: "").put("_verifyOp", lastMutatingOp ?: "").put("error", err)
+            }
+            results.put(stepResult)
+            if (stepResult.optBoolean("executed")) { hasMutated = true; lastMutatingOp = stepOp }
+            stepResult.optString("package").takeIf { it.isNotEmpty() }?.let { lastPackage = it }
+        }
+        return JSONObject().put("results", results).put("completed", steps.length()).put("executed", hasMutated)
+            .put("package", lastPackage ?: "").put("_verifyOp", lastMutatingOp ?: "").put("verified", false)
     }
     /**
      * Enter for the field that has input focus in the allowed app. Pages that ignore synthetic
@@ -584,10 +992,20 @@ class BridgeAccessibilityService : AccessibilityService() {
         if (!executed) return denied("ACTION_NOT_EXECUTED", if (method == "keyboard_tap") "Tap the field so the on-screen keyboard opens, then press Enter again" else "Android did not perform the editor action; retry with force:true to tap the keyboard's Enter key").apply {
             getJSONObject("error").put("method", method).put("keyboard", problem)
         }
-        if (before != null) pendingVerification = PendingVerification("press", current, root.windowId, input, before, null)
+        if (before != null) pendingVerification = PendingVerification("press", current, root.windowId, 0, 0L, input, before, null)
         val result = JSONObject().put("executed", true).put("package", current).put("method", method).put("verified", false)
         tapped?.let { result.put("tapPoint", JSONObject().put("x", it.first).put("y", it.second)) }
         return result
+    }
+    /** Fallback text entry through this service's own input connection (Android 13+). */
+    @android.annotation.TargetApi(33)
+    private fun fillViaInputConnection(node: AccessibilityNodeInfo, value: String): Boolean {
+        node.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        pause(60)
+        val connection = inputMethod?.currentInputConnection ?: return false
+        connection.performContextMenuAction(android.R.id.selectAll)
+        connection.commitText(value, 1, null)
+        return true
     }
     /** Enter through this service's own input connection (Android 13+); false when no editor is bound. */
     @android.annotation.TargetApi(33)

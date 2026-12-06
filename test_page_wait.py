@@ -88,6 +88,23 @@ class SettleTest(unittest.TestCase):
         page = {'elements': [element('a', 'A'), element('b', 'B', visible=False)]}
         self.assertEqual(len(page_wait.visible_elements(page)), 1)
 
+    def test_settle_requests_minimal_response_fields(self):
+        seen_args = []
+        clock = Clock()
+        def dispatch(op, args):
+            seen_args.append((op, dict(args)))
+            return self.page(3)
+        evidence = page_wait.settle(dispatch, {'tabId': 5}, clock=clock, sleep=clock.sleep)
+        self.assertTrue(evidence['stable'])
+        self.assertTrue(all(op == 'read' and args.get('responseFields') == [] for op, args in seen_args))
+
+    def test_settle_interval_and_repeats_override(self):
+        self.assertEqual(page_wait.SETTLE_INTERVAL, 0.2)
+        evidence, clock = self.run_settle([self.page(4), self.page(4)], repeats=1)
+        self.assertTrue(evidence['stable'])
+        self.assertEqual(evidence['elements'], 4)
+        self.assertAlmostEqual(clock.now, page_wait.SETTLE_INTERVAL)
+
 
 class ClickRecoveryTest(unittest.TestCase):
     HIDDEN = RuntimeError('NOT_VISIBLE: Element does not intersect the rendered viewport')
@@ -146,6 +163,37 @@ class ClickRecoveryTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.recover(self.make_run({'e1'}), [page], {'tabId': 1, 'ref': 'e1'})
         self.assertNotIn('navigate', [c[0] for c in self.calls])
+
+
+class OpenSettleTargetTest(unittest.TestCase):
+    def test_open_settles_returned_tab_id(self):
+        import mcp_server
+        calls = []
+        clock = Clock()
+        real_settle = page_wait.settle
+
+        def fake_run_command(url, token, device, op, values, **kwargs):
+            calls.append((op, dict(values)))
+            if op == 'open':
+                return {'id': 42, 'url': values['url'], 'active': values.get('active', True)}
+            if op == 'read':
+                return {'readyState': 'complete', 'elements': [element('e1', 'Example')]}
+            raise AssertionError(f'unexpected op: {op}')
+
+        def fake_settle(dispatch, values, **kwargs):
+            return real_settle(dispatch, values, clock=clock, sleep=clock.sleep, **kwargs)
+
+        with patch.object(mcp_server, 'run_command', side_effect=fake_run_command), \
+             patch.object(mcp_server.page_wait, 'settle', side_effect=fake_settle):
+            result = mcp_server.execute_browser_command(
+                'http://127.0.0.1:0', 'tok', 'dev1', 'open', {'url': 'https://example.org', 'active': False}
+            )
+
+        self.assertEqual(result['id'], 42)
+        self.assertTrue(result['pageSettle']['stable'])
+        read_calls = [values for op, values in calls if op == 'read']
+        self.assertTrue(read_calls)
+        self.assertTrue(all(v.get('tabId') == 42 for v in read_calls))
 
 
 if __name__ == '__main__':

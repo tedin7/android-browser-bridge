@@ -1,6 +1,6 @@
 {
   "registryVersion": 1,
-  "productVersion": "1.0.4",
+  "productVersion": "1.0.6",
   "operations": {
     "activate": {
       "engine": "background",
@@ -103,6 +103,17 @@
             "minimum": 0,
             "maximum": 15000
           },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "workflowId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
@@ -124,6 +135,9 @@
             "enum": [
               true
             ]
+          },
+          "pageSettle": {
+            "type": "object"
           }
         },
         "required": [
@@ -202,6 +216,17 @@
               },
               "additionalProperties": false
             }
+          },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
           },
           "workflowId": {
             "type": "string",
@@ -418,6 +443,15 @@
           },
           "webMCP": {
             "type": "object"
+          },
+          "waitForSettle": {
+            "type": "boolean"
+          },
+          "autoActivate": {
+            "type": "boolean"
+          },
+          "matchAboutBlank": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -782,6 +816,17 @@
             "minimum": 0,
             "maximum": 15000
           },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "expectedDocumentId": {
             "type": "string",
             "minLength": 1,
@@ -856,6 +901,20 @@
           },
           "hint": {
             "type": "string"
+          },
+          "pageSettle": {
+            "type": "object"
+          },
+          "tabSwitched": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "integer"
+              },
+              "to": {
+                "type": "integer"
+              }
+            }
           }
         },
         "required": [
@@ -1110,6 +1169,17 @@
             "minimum": 0,
             "maximum": 15000
           },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "expectedDocumentId": {
             "type": "string",
             "minLength": 1,
@@ -1184,6 +1254,20 @@
           },
           "hint": {
             "type": "string"
+          },
+          "pageSettle": {
+            "type": "object"
+          },
+          "tabSwitched": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "integer"
+              },
+              "to": {
+                "type": "integer"
+              }
+            }
           }
         },
         "required": [
@@ -1741,6 +1825,17 @@
             "minimum": 0,
             "maximum": 15000
           },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "workflowId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
@@ -1762,6 +1857,9 @@
             "enum": [
               true
             ]
+          },
+          "pageSettle": {
+            "type": "object"
           }
         },
         "required": [
@@ -2179,6 +2277,9 @@
               ]
             }
           },
+          "optionsLazy": {
+            "type": "boolean"
+          },
           "layout": {
             "type": "object"
           }
@@ -2413,6 +2514,9 @@
                 },
                 "checked": {
                   "type": "boolean"
+                },
+                "optionsLazy": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -2462,6 +2566,17 @@
             "minimum": 0,
             "maximum": 15000
           },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "workflowId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
@@ -2483,6 +2598,9 @@
         "properties": {
           "id": {
             "type": "integer"
+          },
+          "pageSettle": {
+            "type": "object"
           }
         },
         "required": [
@@ -2509,6 +2627,9 @@
           "active": {
             "type": "boolean"
           },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "waitUntil": {
             "type": "string",
             "enum": [
@@ -2520,6 +2641,14 @@
             "type": "integer",
             "minimum": 0,
             "maximum": 15000
+          },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
           }
         },
         "additionalProperties": false,
@@ -2533,6 +2662,18 @@
         "properties": {
           "id": {
             "type": "integer"
+          },
+          "tabId": {
+            "type": "integer"
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "tabActivated": {
+            "type": "boolean"
+          },
+          "pageSettle": {
+            "type": "object"
           }
         },
         "required": [
@@ -2642,6 +2783,17 @@
               "page"
             ],
             "description": "page dispatches key events without emulating editing, focus traversal or control activation; useful for canvas controls. auto preserves editing defaults."
+          },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
@@ -2734,6 +2886,20 @@
           },
           "trustedEvents": {
             "type": "boolean"
+          },
+          "pageSettle": {
+            "type": "object"
+          },
+          "tabSwitched": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "integer"
+              },
+              "to": {
+                "type": "integer"
+              }
+            }
           }
         },
         "required": [
@@ -2947,6 +3113,9 @@
                 },
                 "checked": {
                   "type": "boolean"
+                },
+                "optionsLazy": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -3025,6 +3194,18 @@
           },
           "documentId": {
             "type": "string"
+          },
+          "frames": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "iframes": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
           }
         },
         "required": [
@@ -3066,6 +3247,17 @@
             "minimum": 0,
             "maximum": 15000
           },
+          "waitForSettle": {
+            "type": [
+              "boolean",
+              "integer"
+            ],
+            "minimum": 50,
+            "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "workflowId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
@@ -3087,6 +3279,9 @@
             "enum": [
               true
             ]
+          },
+          "pageSettle": {
+            "type": "object"
           }
         },
         "required": [
@@ -4022,6 +4217,9 @@
                     ]
                   },
                   "checked": {
+                    "type": "boolean"
+                  },
+                  "optionsLazy": {
                     "type": "boolean"
                   }
                 },

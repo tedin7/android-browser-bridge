@@ -6,8 +6,8 @@ android {
         applicationId = "net.arvos.browserbridge.companion"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "0.2.5-experimental"
+        versionCode = 13
+        versionName = "0.2.6-experimental"
     }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }

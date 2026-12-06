@@ -1,0 +1,58 @@
+# Systemd unit template for forwarding the Browser Bridge broker port to <agent-host>.
+#
+# Install on <relay-host> (or an intermediate jump host):
+#   1. Replace <tunnel-user> and <agent-host> (or set them in /etc/default/browser-bridge-tunnel).
+#   2. Copy to /etc/systemd/system/browser-bridge-tunnel.service
+#   3. sudo systemctl daemon-reload && sudo systemctl enable --now browser-bridge-tunnel
+#
+# Recommended /etc/ssh/sshd_config.d/99-android-tunnels.conf on <agent-host> (and <relay-host>):
+#   ClientAliveInterval 5
+#   ClientAliveCountMax 3
+#   AllowTcpForwarding remote
+#   UnusedConnectionTimeout none
+#   ChannelTimeout none
+# With ClientAliveInterval=5 and ClientAliveCountMax=3, sshd drops dead
+# sessions and releases stale forwarded port 18767 in <= 15 seconds.
+
+[Unit]
+Description=Browser Bridge autossh reverse tunnel to <agent-host>
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=<tunnel-user>
+Environment=AUTOSSH_GATETIME=0
+Environment=AUTOSSH_POLL=10
+Environment=LOCAL_PORT=8766
+Environment=REMOTE_PORT=18767
+Environment=REMOTE_HOST=<agent-host>
+EnvironmentFile=-/etc/default/browser-bridge-tunnel
+ExecStart=/usr/bin/autossh -M 0 -N -T \
+  -o BatchMode=yes \
+  -o ExitOnForwardFailure=yes \
+  -o IdentitiesOnly=yes \
+  -o ControlMaster=no \
+  -o ControlPath=none \
+  -o ServerAliveInterval=3 \
+  -o ServerAliveCountMax=2 \
+  -o ConnectTimeout=5 \
+  -o TCPKeepAlive=yes \
+  -R 127.0.0.1:${REMOTE_PORT}:127.0.0.1:${LOCAL_PORT} \
+  ${REMOTE_HOST}
+Restart=always
+RestartSec=2
+
+# Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+
+[Install]
+WantedBy=multi-user.target

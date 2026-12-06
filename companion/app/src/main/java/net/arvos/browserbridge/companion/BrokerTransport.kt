@@ -10,6 +10,7 @@ object BrokerTransport {
     fun request(origin: String, path: String, body: JSONObject, token: String? = null, timeoutMs: Int? = null): JSONObject {
         require(path in setOf("/api/pair", "/api/poll", "/api/result", "/api/native-share", "/api/native-preflight"))
         val connection = URL(Policy.origin(origin) + path).openConnection() as HttpURLConnection
+        var succeeded = false
         try {
             connection.requestMethod = "POST"
             connection.instanceFollowRedirects = false // Never forward credentials to a redirect target.
@@ -34,7 +35,8 @@ object BrokerTransport {
             require(bytes.size <= 262144) { "Broker response exceeds size limit" }
             val parsed = try { JSONObject(String(bytes, Charsets.UTF_8)) } catch (_: Exception) { JSONObject() }
             if (status !in 200..299) throw HttpFailure(status, parsed.optString("code", "HTTP_ERROR").take(80))
+            succeeded = true
             return parsed
-        } finally { connection.disconnect() }
+        } finally { if (!succeeded) connection.disconnect() }
     }
 }

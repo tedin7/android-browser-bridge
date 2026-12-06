@@ -19,9 +19,10 @@ from pathlib import Path
 from operation_registry import OPERATIONS, PRODUCT_VERSION, validate_arguments
 
 # The Android companion has its own fixed contract; the Firefox catalog stays unchanged.
-NATIVE_OPERATIONS = frozenset({'capabilities', 'read', 'locate', 'inspect', 'click', 'fill', 'back', 'scroll', 'foreground', 'press'})
+NATIVE_OPERATIONS = frozenset({'capabilities', 'read', 'locate', 'inspect', 'click', 'fill', 'back', 'scroll', 'foreground', 'press', 'batch'})
 NATIVE_ARGUMENTS = {'package': str, 'key': str, 'ref': str, 'name': str, 'label': str, 'role': str, 'textQuery': str, 'exact': bool,
-    'value': str, 'force': bool, 'y': (int, float), 'textLimit': int, 'maxElements': int, 'selectors': bool, 'responseFields': list}
+    'value': str, 'force': bool, 'y': (int, float), 'direction': str, 'distance': (int, float), 'settleMs': int, 'steps': list,
+    'textLimit': int, 'maxElements': int, 'selectors': bool, 'responseFields': list}
 NATIVE_PACKAGE = re.compile(r'[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z][A-Za-z0-9_]*)+')
 
 
@@ -36,6 +37,29 @@ def validate_native_arguments(operation, args):
         raise ValueError('INVALID_ARGUMENT: package must be an exact Android package name')
     if isinstance(args.get('value'), str) and len(args['value']) > 10000:
         raise ValueError('INVALID_ARGUMENT: value exceeds 10000 characters')
+    if 'direction' in args and args['direction'] not in {'up', 'down', 'left', 'right'}:
+        raise ValueError('INVALID_ARGUMENT: direction must be up, down, left, or right')
+    if 'distance' in args and not (0 < args['distance'] <= 1.0):
+        raise ValueError('INVALID_ARGUMENT: distance must be between 0 and 1.0')
+    if 'settleMs' in args and not (0 <= args['settleMs'] <= 2000):
+        raise ValueError('INVALID_ARGUMENT: settleMs must be between 0 and 2000')
+    if operation != 'batch' and 'steps' in args:
+        raise ValueError('INVALID_ARGUMENT: steps is only valid for batch')
+    if operation == 'batch':
+        steps = args.get('steps')
+        if not isinstance(steps, list) or not (1 <= len(steps) <= 15):
+            raise ValueError('INVALID_ARGUMENT: batch requires 1 to 15 steps')
+        allowed_step_ops = NATIVE_OPERATIONS - {'batch'}
+        for step in steps:
+            if not isinstance(step, dict) or not isinstance(step.get('op'), str):
+                raise ValueError('INVALID_ARGUMENT: each batch step must be an object with op')
+            step_op = step['op']
+            if step_op not in allowed_step_ops:
+                raise ValueError('INVALID_ARGUMENT: batch step op must be a non-batch native operation')
+            step_args = step.get('args', {})
+            if not isinstance(step_args, dict):
+                raise ValueError('INVALID_ARGUMENT: batch step args must be an object')
+            validate_native_arguments(step_op, step_args)
 from action_store import ActionStore, ActionCapacityError, needs_durable_identity
 from client_auth import ClientCredentials
 
@@ -328,7 +352,15 @@ class Broker:
                     if not expected or not hmac.compare_digest(expected, data["_credential"]):
                         raise ValueError("Device revoked; pair again")
                 self.devices[device] = now
-                if isinstance(data.get('version'),str): self.device_info[device]={'version':data['version'][:32]}
+                info = dict(self.device_info.get(device, {}))
+                if isinstance(data.get('version'), str):
+                    info['version'] = data['version'][:32]
+                if isinstance(data.get('a11y'), bool):
+                    info['a11y'] = data['a11y']
+                if isinstance(data.get('displayCount'), int) and not isinstance(data.get('displayCount'), bool):
+                    info['displayCount'] = max(0, min(64, data['displayCount']))
+                if info:
+                    self.device_info[device] = info
                 seconds=self.wait_ms(data,20000)
                 self.leases[device]=now+seconds+15
                 was_paired=device in self.credentials
@@ -427,6 +459,18 @@ class Broker:
                 return {"ok": True}
             raise ValueError("Unknown endpoint")
 
+    def healthz_status(self):
+        now = time.time()
+        with self.changed:
+            degraded = [
+                key for key, seen in self.devices.items()
+                if now < self.leases.get(key, seen + 15)
+                and self.device_info.get(key, {}).get('a11y') is False
+            ]
+        if degraded:
+            return 503, {"ok": False, "version": PRODUCT_VERSION, "a11yDegraded": sorted(degraded)}
+        return 200, {"ok": True, "version": PRODUCT_VERSION, "a11yDegraded": []}
+
 
 def make_server(port, token, credentials_file=None, host="127.0.0.1"):
     broker = Broker(credentials_file)
@@ -451,6 +495,9 @@ def make_server(port, token, credentials_file=None, host="127.0.0.1"):
         def do_GET(self):
             if self.path == "/health":
                 return self.reply(200, {"ok": True, "version": PRODUCT_VERSION})
+            if self.path == "/healthz":
+                status, body = broker.healthz_status()
+                return self.reply(status, body)
             fixture_path=urlsplit(self.path).path
             if fixture_path in {'/fixture','/frame'}:
                 file=ROOT/('test_page.html' if fixture_path=='/fixture' else 'test_frame.html')
@@ -554,13 +601,18 @@ def api(url, token, path, data, *, timeout=None):
     cache=getattr(_http_connections,'cache',None)
     if cache is None: cache={};_http_connections.cache=cache
     entry=cache.get(key)
-    connection=entry[0] if entry and time.monotonic()-entry[1]<8 else None
+    connection=entry[0] if entry and time.monotonic()-entry[1]<25 else None
     if entry and connection is None: entry[0].close()
     if connection is None:
         cls=http.client.HTTPSConnection if parts.scheme=='https' else http.client.HTTPConnection
         connection=cls(parts.hostname,parts.port,timeout=timeout)
     connection.timeout=timeout
-    if connection.sock: connection.sock.settimeout(timeout)
+    if connection.sock is None:
+        connection.connect()
+    if connection.sock:
+        connection.sock.settimeout(timeout)
+        try: connection.sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+        except OSError: pass
     payload=json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()
     try:
         connection.request('POST',parts.path.rstrip('/')+path,body=payload,

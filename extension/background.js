@@ -65,6 +65,54 @@ function scheduleCommand(command, current) {
   return job;
 }
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const tabInFlight = new Map();
+const IGNORED_NET_URL = /google-analytics\.com|googletagmanager\.com|doubleclick\.net|analytics\.|\/beacon\b|\/collect\b|\/telemetry\b/i;
+if (browser.webRequest?.onBeforeRequest) {
+  const netFilter = {urls: ["<all_urls>"], types: ["main_frame", "sub_frame", "xmlhttprequest"]};
+  const dropRequest = details => {
+    const map = tabInFlight.get(details.tabId);
+    if (map) { map.delete(details.requestId); if (!map.size) tabInFlight.delete(details.tabId); }
+  };
+  browser.webRequest.onBeforeRequest.addListener(details => {
+    if (details.tabId < 0 || IGNORED_NET_URL.test(details.url || "")) return;
+    let map = tabInFlight.get(details.tabId);
+    if (!map) { map = new Map(); tabInFlight.set(details.tabId, map); }
+    map.set(details.requestId, Date.now());
+  }, netFilter);
+  browser.webRequest.onHeadersReceived?.addListener?.(details => {
+    if (details.responseHeaders?.some(h => h.name?.toLowerCase() === "content-type" && /text\/event-stream/i.test(h.value || ""))) {
+      dropRequest(details);
+    }
+  }, netFilter, ["responseHeaders"]);
+  browser.webRequest.onCompleted?.addListener?.(dropRequest, netFilter);
+  browser.webRequest.onErrorOccurred?.addListener?.(dropRequest, netFilter);
+}
+const managedPopupOpener = new Map();
+browser.tabs?.onRemoved?.addListener?.(closedId => {
+  tabInFlight.delete(closedId);
+  const openerId = managedPopupOpener.get(closedId);
+  if (openerId != null) {
+    managedPopupOpener.delete(closedId);
+    browser.tabs.update?.(openerId, {active: true}).catch?.(() => {});
+  }
+});
+async function waitNetworkIdle(tabId, sinceTs, maxMs = 1500) {
+  if (!browser.webRequest?.onBeforeRequest) return;
+  const deadline = Date.now() + maxMs;
+  while (Date.now() < deadline) {
+    const map = tabInFlight.get(tabId);
+    const now = Date.now();
+    let active = 0;
+    if (map) {
+      for (const [reqId, started] of map) {
+        if (now - started > 1500) map.delete(reqId);
+        else if (started >= sinceTs - 50) active++;
+      }
+    }
+    if (active === 0) return;
+    await delay(25);
+  }
+}
 function checkURL(value) {
   const url = new URL(value);
   if (!["http:", "https:"].includes(url.protocol)) throw Error("Only HTTP(S) page URLs allowed");
@@ -77,8 +125,8 @@ function waitForTab(tabId, timeout = 10000, options = {}) {
     function finish(error, tab) {
       if (finished) return;
       finished = true; clearTimeout(timer);
-      browser.tabs.onUpdated.removeListener(updated); browser.tabs.onRemoved.removeListener(removed);
-      browser.webNavigation?.onCommitted?.removeListener(committed);
+      browser.tabs.onUpdated?.removeListener?.(updated); browser.tabs.onRemoved?.removeListener?.(removed);
+      browser.webNavigation?.onCommitted?.removeListener?.(committed);
       error ? reject(error) : resolve(tab);
     }
     function ready(tab) {
@@ -98,8 +146,8 @@ function waitForTab(tabId, timeout = 10000, options = {}) {
       if (details.tabId === tabId && details.frameId === 0) observedNavigation = true;
     }
     function removed(id) { if (id === tabId) finish(Error("Tab closed during navigation")); }
-    browser.tabs.onUpdated.addListener(updated); browser.tabs.onRemoved.addListener(removed);
-    browser.webNavigation?.onCommitted?.addListener(committed);
+    browser.tabs.onUpdated?.addListener?.(updated); browser.tabs.onRemoved?.addListener?.(removed);
+    browser.webNavigation?.onCommitted?.addListener?.(committed);
     // Listeners exist before invoking the navigation, including instant cached
     // loads and redirects. Creation is the exception: its tab ID arrives first.
     Promise.resolve().then(() => options.action?.()).then(() => browser.tabs.get(tabId)).then(ready).catch(error => finish(error));
@@ -107,7 +155,8 @@ function waitForTab(tabId, timeout = 10000, options = {}) {
 }
 async function sendPage(tabId, op, args) {
   const requested = Number(args.timeoutMs ?? 5000);
-  const limit = op === "webmcp_invoke" ? Math.min(15000, Math.max(1, Number(args.timeoutMs ?? 15000))) + 6500 : op === "wait" ? Math.min(15000, Math.max(0, Number.isFinite(requested) ? requested : 5000)) + 1500 : 10000;
+  const settleExtra = args.waitForSettle ? Math.min(5000, Math.max(250, Number(args.timeoutMs ?? 3000))) : 0;
+  const limit = op === "webmcp_invoke" ? Math.min(15000, Math.max(1, Number(args.timeoutMs ?? 15000))) + 6500 : op === "wait" ? Math.min(15000, Math.max(0, Number.isFinite(requested) ? requested : 5000)) + settleExtra + 1500 : 10000 + settleExtra;
   let timer;
   const deadline = {expired: false};
   try {
@@ -123,11 +172,13 @@ async function sendPageMessage(tabId, op, args, deadline) {
   const assertLive = () => {
     if (deadline.expired) throw Object.assign(Error("Page response deadline passed; the action was not retried."), {code: "PAGE_RESPONSE_TIMEOUT"});
   };
-  const options = {frameId: args.frameId ?? 0}, message = {type: "browser-bridge.command", engineVersion: browser.runtime.getManifest().version, op, args};
+  const options = {frameId: args.frameId ?? 0};
+  if (typeof args.frameDocumentId === "string" && args.frameDocumentId) options.documentId = args.frameDocumentId;
+  const message = {type: "browser-bridge.command", engineVersion: browser.runtime.getManifest().version, op, args};
   let response;
   if (op === "webmcp_discover" || op === "webmcp_invoke") {
     for (const file of ["webmcp_settings.js", "webmcp_adapter.js"]) {
-      assertLive(); await browser.tabs.executeScript(tabId, {file, frameId: options.frameId, runAt: "document_start"});
+      assertLive(); await browser.tabs.executeScript(tabId, {file, frameId: options.frameId, matchAboutBlank: true, runAt: "document_start"});
     }
   }
   try { assertLive(); response = await browser.tabs.sendMessage(tabId, message, options); }
@@ -135,7 +186,7 @@ async function sendPageMessage(tabId, op, args, deadline) {
     if (!/receiving end|establish connection|message port|No matching message handler/i.test(error.message)) throw error;
     // Existing tabs after an extension update may not yet have the resident engine.
     assertLive();
-    await browser.tabs.executeScript(tabId, {file: "page.js", frameId: options.frameId, runAt: "document_start"});
+    await browser.tabs.executeScript(tabId, {file: "page.js", frameId: options.frameId, matchAboutBlank: true, runAt: "document_start"});
     assertLive();
     response = await browser.tabs.sendMessage(tabId, message, options);
   }
@@ -143,7 +194,7 @@ async function sendPageMessage(tabId, op, args, deadline) {
     // The version handshake rejected the action before execution, so replacing
     // the fixed resident engine and sending it once is safe after an upgrade.
     assertLive();
-    await browser.tabs.executeScript(tabId, {file: "page.js", frameId: options.frameId, runAt: "document_start"});
+    await browser.tabs.executeScript(tabId, {file: "page.js", frameId: options.frameId, matchAboutBlank: true, runAt: "document_start"});
     assertLive();
     response = await browser.tabs.sendMessage(tabId, message, options);
   }
@@ -232,6 +283,56 @@ function checkLease(op, tabId, args, current) {
   if (supplied && (!Number.isInteger(args.tabId) || !lease || !sameLeaseOwner(lease, current, args))) throw leaseError("LEASE_STALE", "Workflow lease is missing, expired or superseded; reconcile before acting");
   if (lease && !LEASE_READS.has(op) && !sameLeaseOwner(lease, current, args)) throw leaseError("TAB_LEASED", "Tab is reserved by another workflow; wait for release or expiry");
 }
+const SETTLE_OPS = new Set(["click", "double_click", "press", "navigate", "open", "reload", "back", "forward"]);
+const COALESCE_PAGE_OPS = new Set(["fill", "type", "clear", "select", "check", "click", "double_click", "hover", "focus", "press", "scroll", "read", "locate", "inspect", "wait"]);
+async function settleTab(tabId, waitForSettle, timeoutMs) {
+  if (!waitForSettle) return null;
+  const started = Date.now();
+  try {
+    const [pageSettle] = await Promise.all([
+      sendPage(tabId, "wait", {state: "settled", waitForSettle, timeoutMs}),
+      waitNetworkIdle(tabId, started, Math.min(1500, Number(timeoutMs ?? 1500)))
+    ]);
+    return pageSettle;
+  } catch (_) {
+    return null;
+  }
+}
+async function withPopupAutoActivate(tabId, enabled, fn) {
+  if (!enabled || (!browser.webNavigation?.onCreatedNavigationTarget?.addListener && !browser.tabs?.onCreated?.addListener)) {
+    return await fn();
+  }
+  let spawnedTabId = null;
+  const onTarget = details => {
+    if (details?.sourceTabId === tabId && Number.isInteger(details.tabId) && details.tabId !== tabId) spawnedTabId = details.tabId;
+  };
+  const onCreated = created => {
+    if (created?.openerTabId === tabId && Number.isInteger(created.id) && created.id !== tabId && !/^moz-extension:/i.test(created.url || "")) {
+      spawnedTabId = created.id;
+    }
+  };
+  browser.webNavigation?.onCreatedNavigationTarget?.addListener?.(onTarget);
+  browser.tabs?.onCreated?.addListener?.(onCreated);
+  const cleanupTimer = setTimeout(() => {
+    browser.webNavigation?.onCreatedNavigationTarget?.removeListener?.(onTarget);
+    browser.tabs?.onCreated?.removeListener?.(onCreated);
+  }, 1500);
+  try {
+    const res = await fn();
+    await Promise.resolve();
+    if (spawnedTabId != null && typeof browser.tabs?.update === "function") {
+      try { await browser.tabs.update(spawnedTabId, {active: true}); }
+      catch (_) { await delay(40); try { await browser.tabs.update(spawnedTabId, {active: true}); } catch (_) {} }
+      managedPopupOpener.set(spawnedTabId, tabId);
+      if (res && typeof res === "object") res.tabSwitched = {from: tabId, to: spawnedTabId};
+    }
+    return res;
+  } finally {
+    clearTimeout(cleanupTimer);
+    browser.webNavigation?.onCreatedNavigationTarget?.removeListener?.(onTarget);
+    browser.tabs?.onCreated?.removeListener?.(onCreated);
+  }
+}
 async function execute(command, current) {
   const {op, args = {}} = command;
   if (!PAGE_OPERATIONS.has(op) && !TAB_OPERATIONS.has(op)) throw Error("Unsupported operation");
@@ -240,22 +341,80 @@ async function execute(command, current) {
   if (op === "capabilities") return {version: browser.runtime.getManifest().version,
     operations: [...TAB_OPERATIONS, ...PAGE_OPERATIONS], transport: "HTTP long-poll", trustedEvents: false,
     webMCP: {experimental: true, defaultEnabled: false, probeOperation: "webmcp_discover", nativeSupport: "probe-per-document", fallback: "DOM"}, frames: typeof browser.webNavigation?.getAllFrames === "function", screenshot: typeof browser.tabs.captureTab === "function",
-    openShadowRoots: true, closedShadowRoots: false, nativeAndroidUI: false, foregroundAPI: {tabActivation: true, windowFocus: typeof browser.windows?.update === "function", androidOSForegroundGuaranteed: false}, workflowLeases: {maxTtlMs: 60000, crossBroker: true}, parallelTabs: true, maxParallelCommands: MAX_EXECUTING, desktopViewport: {requiresDesktop: true, requiresWindowAPIs: true, calibrationAttempts: 2}};
+    openShadowRoots: true, closedShadowRoots: true, nativeAndroidUI: false, foregroundAPI: {tabActivation: true, windowFocus: typeof browser.windows?.update === "function", androidOSForegroundGuaranteed: false}, workflowLeases: {maxTtlMs: 60000, crossBroker: true}, parallelTabs: true, maxParallelCommands: MAX_EXECUTING, desktopViewport: {requiresDesktop: true, requiresWindowAPIs: true, calibrationAttempts: 2},
+    waitForSettle: true, autoActivate: true, matchAboutBlank: true};
   if (op === "batch") {
     if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > 25 || args.steps.some(step => step.op === "batch")) throw Error("batch requires 1–25 non-nested steps");
     const results = [];
-    for (let index = 0; index < args.steps.length; index++) {
-      const step = args.steps[index];
-      try { results.push({op: step.op, result: await execute({op: step.op, args: {...(args.tabId == null ? {} : {tabId: args.tabId}), ...(args.workflowId == null ? {} : {workflowId: args.workflowId, leaseGeneration: args.leaseGeneration}), ...step.args}}, current)}); }
-      catch (error) { return {results, completed: results.length, error: {index, code: error.code || "ACTION_ERROR", message: error.message}}; }
+    const inheritedSettle = args.waitForSettle !== undefined ? {waitForSettle: args.waitForSettle} : {};
+    const stepArgsFor = step => ({...(args.tabId == null ? {} : {tabId: args.tabId}), ...(args.workflowId == null ? {} : {workflowId: args.workflowId, leaseGeneration: args.leaseGeneration}), ...(SETTLE_OPS.has(step.op) ? inheritedSettle : {}), ...step.args});
+    for (let index = 0; index < args.steps.length;) {
+      const first = args.steps[index], firstArgs = stepArgsFor(first);
+      const runTabId = firstArgs.tabId, runFrameId = firstArgs.frameId ?? 0, runDocId = firstArgs.frameDocumentId;
+      let end = index + 1;
+      if (COALESCE_PAGE_OPS.has(first.op) && runTabId != null) {
+        while (end < args.steps.length) {
+          const next = args.steps[end], nextArgs = stepArgsFor(next);
+          if (!COALESCE_PAGE_OPS.has(next.op) || nextArgs.tabId !== runTabId || (nextArgs.frameId ?? 0) !== runFrameId || nextArgs.frameDocumentId !== runDocId) break;
+          end++;
+        }
+      }
+      if (end - index >= 2) {
+        let coalescedOk = false;
+        try {
+          const tab = await browser.tabs.get(Number(runTabId));
+          if (!tab) throw Error("No active tab");
+          checkURL(tab.url);
+          const coalescedSteps = [];
+          for (let j = index; j < end; j++) {
+            const s = args.steps[j], sArgs = stepArgsFor(s);
+            globalThis.BrowserBridgeOperations.validateArguments(s.op, sArgs);
+            checkLease(s.op, tab.id, sArgs, current);
+            coalescedSteps.push({op: s.op, args: sArgs});
+          }
+          const batchRes = await sendPage(tab.id, "page_batch", {steps: coalescedSteps, frameId: runFrameId, ...(runDocId ? {frameDocumentId: runDocId} : {})});
+          if (batchRes && Array.isArray(batchRes.results)) {
+            coalescedOk = true;
+            for (const entry of batchRes.results) results.push(entry);
+            if (batchRes.error) return {results, completed: results.length, error: {index: index + batchRes.error.index, code: batchRes.error.code || "ACTION_ERROR", message: batchRes.error.message}};
+            index = end;
+            continue;
+          }
+        } catch (error) {
+          if (error.code !== "UNSUPPORTED_OPERATION") {
+            return {results, completed: results.length, error: {index, code: error.code || "ACTION_ERROR", message: error.message}};
+          }
+        }
+        if (coalescedOk) continue;
+      }
+      for (; index < end; index++) {
+        const step = args.steps[index];
+        try { results.push({op: step.op, result: await execute({op: step.op, args: stepArgsFor(step)}, current)}); }
+        catch (error) { return {results, completed: results.length, error: {index, code: error.code || "ACTION_ERROR", message: error.message}}; }
+      }
     }
     return {results, completed: results.length};
   }
   if (op === "tabs") return (await browser.tabs.query({})).map(tab => ({id: tab.id, title: tab.title, url: tab.url, active: tab.active, status: tab.status}));
   if (op === "open") {
-    const tab = await browser.tabs.create({url: checkURL(args.url), active: args.active ?? true});
+    const shouldActivate = args.active !== undefined ? Boolean(args.active) : (args.autoActivate ?? true);
+    const tab = await browser.tabs.create({url: checkURL(args.url), active: shouldActivate});
+    if (shouldActivate) {
+      if (typeof browser.tabs.update === "function") {
+        try { await browser.tabs.update(tab.id, {active: true}); } catch (_) {}
+      }
+      if (typeof browser.windows?.update === "function" && Number.isInteger(tab.windowId)) {
+        try { await browser.windows.update(tab.windowId, {focused: true}); } catch (_) {}
+      }
+    }
     if (args.waitUntil === "complete") await waitForTab(tab.id, args.timeoutMs);
-    return {id: tab.id};
+    else if (args.waitForSettle) { try { await waitForTab(tab.id, Math.min(5000, Number(args.timeoutMs ?? 5000))); } catch (_) {} }
+    const result = {id: tab.id, tabId: tab.id, active: shouldActivate, tabActivated: shouldActivate};
+    if (args.waitForSettle) {
+      const pageSettle = await settleTab(tab.id, args.waitForSettle, args.timeoutMs);
+      if (pageSettle) result.pageSettle = pageSettle;
+    }
+    return result;
   }
   const tab = args.tabId != null ? await browser.tabs.get(Number(args.tabId)) : (await browser.tabs.query({active: true, currentWindow: true}))[0];
   if (!tab) throw Error("No active tab");
@@ -281,14 +440,30 @@ async function execute(command, current) {
   if (op === "navigate") {
     const action = () => browser.tabs.update(tab.id, {url: checkURL(args.url)});
     if (args.waitUntil === "complete") await waitForTab(tab.id, args.timeoutMs, {previousURL: tab.url, action});
-    else await action();
-    return {id: tab.id};
+    else {
+      await action();
+      if (args.waitForSettle) { try { await waitForTab(tab.id, Math.min(5000, Number(args.timeoutMs ?? 5000)), {previousURL: tab.url}); } catch (_) {} }
+    }
+    const result = {id: tab.id};
+    if (args.waitForSettle) {
+      const pageSettle = await settleTab(tab.id, args.waitForSettle, args.timeoutMs);
+      if (pageSettle) result.pageSettle = pageSettle;
+    }
+    return result;
   }
   if (op === "reload" || op === "back" || op === "forward") {
     const action = () => op === "reload" ? browser.tabs.reload(tab.id) : op === "back" ? browser.tabs.goBack(tab.id) : browser.tabs.goForward(tab.id);
     if (args.waitUntil === "complete") await waitForTab(tab.id, args.timeoutMs, {previousURL: tab.url, action});
-    else await action();
-    return {ok: true};
+    else {
+      await action();
+      if (args.waitForSettle) { try { await waitForTab(tab.id, Math.min(5000, Number(args.timeoutMs ?? 5000)), {previousURL: tab.url}); } catch (_) {} }
+    }
+    const result = {ok: true};
+    if (args.waitForSettle) {
+      const pageSettle = await settleTab(tab.id, args.waitForSettle, args.timeoutMs);
+      if (pageSettle) result.pageSettle = pageSettle;
+    }
+    return result;
   }
   checkURL(tab.url);
   if (op === "frames") return (await browser.webNavigation.getAllFrames({tabId: tab.id})).map(frame => ({frameId: frame.frameId, parentFrameId: frame.parentFrameId, url: frame.url}));
@@ -306,6 +481,45 @@ async function execute(command, current) {
     }
     const [, mimeType, data] = dataURL.match(/^data:([^;]+);base64,(.+)$/);
     return {mimeType, data, tabId: tab.id};
+  }
+  if (op === "read" && (args.frameId == null || args.frameId === 0) && args.maxElements !== 0) {
+    const result = await sendPage(tab.id, op, args);
+    let childFrames = [];
+    if (typeof browser.webNavigation?.getAllFrames === "function") {
+      try {
+        const allFrames = await browser.webNavigation.getAllFrames({tabId: tab.id}) || [];
+        childFrames = allFrames.filter(frame => frame.frameId !== 0);
+      } catch (_) {}
+    }
+    const domIframes = Array.isArray(result.iframes) ? result.iframes : [];
+    if (childFrames.length > 0) {
+      const used = new Set();
+      result.frames = childFrames.slice(0, 10).map((frame, index) => {
+        const baseUrl = (frame.url || "").split(/[?#]/)[0];
+        let matchIdx = domIframes.findIndex((item, i) => !used.has(i) && Number.isInteger(item.childFrameId) && item.childFrameId === frame.frameId);
+        if (matchIdx < 0) matchIdx = domIframes.findIndex((item, i) => !used.has(i) && item.src && (frame.url === item.src || baseUrl === item.src || frame.url?.startsWith(item.src)));
+        if (matchIdx < 0 && frame.url === "about:blank") {
+          matchIdx = domIframes.findIndex((item, i) => !used.has(i) && (!item.src || item.src === "about:blank"));
+        }
+        if (matchIdx < 0 && index < domIframes.length && !used.has(index)) {
+          matchIdx = index;
+        }
+        const meta = matchIdx >= 0 ? (used.add(matchIdx), domIframes[matchIdx]) : null;
+        return {
+          frameId: frame.frameId,
+          parentFrameId: frame.parentFrameId,
+          url: frame.url,
+          ...(meta?.title ? {title: meta.title} : {}),
+          ...(meta?.name ? {name: meta.name} : {}),
+          ...(meta?.id ? {id: meta.id} : {})
+        };
+      });
+      delete result.iframes;
+    }
+    return result;
+  }
+  if (op === "click" || op === "double_click" || op === "press") {
+    return await withPopupAutoActivate(tab.id, args.autoActivate !== false, () => sendPage(tab.id, op, args));
   }
   return await sendPage(tab.id, op, args);
 }

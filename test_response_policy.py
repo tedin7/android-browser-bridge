@@ -182,5 +182,109 @@ class ResponsePolicyTests(unittest.TestCase):
         self.assertEqual(result['content'][0]['type'],'image');self.assertNotIn(data,result['content'][1]['text'])
         self.assertEqual(json.loads(result['content'][1]['text'])['results'][0]['result']['imageIndex'],0)
 
+    def test_compact_read_frames_whitespace_empty_attrs_and_native_noise(self):
+        from response_policy import native_elements
+        raw = {
+            'url': 'https://fixture.example/',
+            'title': 'Fixture',
+            'documentId': 'doc-1',
+            'readyState': 'complete',
+            'text': 'Hello    world\n\n\n\nNext   line',
+            'frames': [{'frameId': 1, 'parentFrameId': 0, 'url': 'https://sub.example/a?token=secret#top'}],
+            'elements': [
+                {'ref': 'e1', 'tag': 'select', 'role': 'combobox', 'type': 'select-one', 'accessibleName': '  Country   Code  ', 'name': '', 'href': '', 'value': '', 'visible': True, 'enabled': True, 'options': [{'value': 'us', 'text': 'US'}]},
+            ],
+            'pageSettle': {'stable': True, 'waitedMs': 50},
+            'optionsTruncated': True,
+        }
+        compact = project_response('read', raw, 'compact')
+        self.assertEqual(compact['text'], 'Hello world\n\nNext line')
+        self.assertEqual(compact['frames'], [{'frameId': 1, 'parentFrameId': 0, 'url': 'https://sub.example/a', 'urlQueryOmitted': True}])
+        el = compact['elements'][0]
+        self.assertEqual(el['accessibleName'], 'Country Code')
+        for dropped in ('name', 'href', 'type', 'value', 'visible', 'enabled'):
+            self.assertNotIn(dropped, el)
+        self.assertEqual(el['options'], [{'value': 'us', 'text': 'US'}])
+        mode, fields = response_options({'resultMode': 'fields', 'resultFields': ['text']})
+        filtered = project_response('read', raw, mode, fields)
+        self.assertEqual(filtered['pageSettle'], raw['pageSettle'])
+        self.assertTrue(filtered['optionsTruncated'])
+        kept, omitted = native_elements([
+            {'ref': 'v1', 'role': 'view', 'accessibleName': '', 'rect': {'x': 0, 'y': 0, 'width': 10, 'height': 10}},
+            {'ref': 'b1', 'role': 'button', 'accessibleName': 'OK', 'rect': {'x': 10, 'y': 10, 'width': 40, 'height': 20}},
+        ])
+        self.assertEqual([e['ref'] for e in kept], ['b1'])
+        self.assertEqual(omitted, 1)
+
+    def test_mcp_skips_redundant_settle_and_passes_through_wait_for_settle_batch(self):
+        import mcp_server
+        with patch('mcp_server.run_command', return_value={'ok': True, 'clicked': True, 'pageSettle': {'stable': True, 'elements': 5, 'waitedMs': 80}}) as dispatch, \
+             patch('mcp_server.page_wait.settle') as settle_mock:
+            res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev1', 'click', {'tabId': 1, 'ref': 'e1', 'waitForSettle': True})
+            self.assertTrue(res['pageSettle']['stable'])
+            settle_mock.assert_not_called()
+            self.assertEqual(dispatch.call_count, 1)
+        with patch('mcp_server.run_command', return_value={'results': [{'op': 'click', 'result': {'ok': True}}, {'op': 'read', 'result': {'elements': []}}], 'completed': 2}) as dispatch:
+            batch = {'tabId': 1, 'steps': [{'op': 'click', 'args': {'ref': 'e1', 'waitForSettle': True}}, {'op': 'read', 'args': {'maxElements': 20}}]}
+            res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev1', 'batch', batch)
+            self.assertEqual(res['completed'], 2)
+            self.assertEqual(dispatch.call_count, 1)
+            self.assertEqual(dispatch.call_args.args[3], 'batch')
+
+    def test_mcp_open_wait_until_complete_uses_single_settle_repeat(self):
+        import mcp_server
+        with patch('mcp_server.execute_navigation', return_value={'tabId': 1, 'readyState': 'complete'}), \
+             patch('mcp_server.page_wait.settle', return_value={'stable': True, 'elements': 3, 'waitedMs': 200}) as settle_mock:
+            res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev1', 'open', {'url': 'https://fixture.example/', 'waitUntil': 'complete'})
+            self.assertTrue(res['pageSettle']['stable'])
+            settle_mock.assert_called_once()
+            self.assertEqual(settle_mock.call_args.kwargs['repeats'], 1)
+            self.assertTrue(settle_mock.call_args.kwargs['need_ready'])
+
+    def test_compact_strips_tracking_params_and_redundant_element_defaults(self):
+        raw = {
+            **fixture(),
+            'url': 'https://fixture.example/page?utm_source=keep_on_page_url',
+            'elements': [
+                {'ref': 'e1', 'tag': 'button', 'role': 'button', 'accessibleName': 'Go', 'checked': False},
+                {'ref': 'e2', 'tag': 'input', 'role': 'textbox', 'type': 'text', 'accessibleName': 'Search', 'checked': False},
+                {'ref': 'e3', 'tag': 'input', 'role': 'checkbox', 'type': 'checkbox', 'accessibleName': 'Agree', 'checked': False},
+                {'ref': 'e4', 'tag': 'a', 'role': 'link', 'accessibleName': 'Docs',
+                 'href': 'https://fixture.example/docs?utm_source=nav&utm_medium=top&query=complete&hsCtaTracking=abc'},
+                {'ref': 'e5', 'tag': 'a', 'role': 'link', 'accessibleName': 'Ad',
+                 'href': 'https://fixture.example/ad?fbclid=xyz&gclid=123'},
+            ],
+        }
+        compact = project_response('read', raw, 'compact')
+        self.assertEqual(compact['url'], raw['url'])
+        e1, e2, e3, e4, e5 = compact['elements']
+        self.assertNotIn('tag', e1)
+        self.assertNotIn('checked', e1)
+        self.assertEqual(e2['tag'], 'input')
+        self.assertNotIn('type', e2)
+        self.assertNotIn('checked', e2)
+        self.assertFalse(e3['checked'])
+        self.assertEqual(e4['href'], 'https://fixture.example/docs?query=complete')
+        self.assertEqual(e5['href'], 'https://fixture.example/ad')
+        self.assertEqual(project_response('read', raw, 'full')['elements'][3]['href'], raw['elements'][3]['href'])
+
+    def test_wave4_protected_fields_preserved_in_fields_mode(self):
+        raw = {
+            **fixture(),
+            'tabSwitched': True,
+            'optionsLazy': True,
+            'occluded': False,
+            'uncertainTree': True,
+            'protected': False,
+            'elementsDelta': {'changed': [{'ref': 'e1'}]},
+            'mode': 'delta',
+            'baseSnapshotId': 'snap-0',
+            'pageSettle': {'stable': True, 'waitedMs': 25},
+        }
+        mode, fields = response_options({'resultMode': 'fields', 'resultFields': ['text']})
+        projected = project_response('read', raw, mode, fields)
+        for key in ('tabSwitched', 'optionsLazy', 'occluded', 'uncertainTree', 'protected', 'elementsDelta', 'mode', 'baseSnapshotId', 'pageSettle'):
+            self.assertEqual(projected[key], raw[key])
+
 
 if __name__=='__main__': unittest.main()

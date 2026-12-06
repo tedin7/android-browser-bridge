@@ -1,13 +1,32 @@
 /* Resident fixed-operation engine. No remotely supplied scripts or expressions. */
 (() => {
-  if (globalThis.__browserBridgePageVersion === "1.0.4") return;
+  if (globalThis.__browserBridgePageVersion === "1.0.6") return;
   if (globalThis.__browserBridgePageListener) browser.runtime.onMessage.removeListener(globalThis.__browserBridgePageListener);
-  const engineVersion = "1.0.4";
+  const engineVersion = "1.0.6";
   globalThis.__browserBridgePageVersion = engineVersion;
-  const epoch = Math.random().toString(36).slice(2, 10);
+  const epoch = Math.random().toString(36).slice(2, 6);
   let nextRef = 0;
   const identities = new WeakMap(), references = new Map();
-  const pageOps = new Set(["read", "inspect", "locate", "click", "double_click", "hover", "focus", "fill", "type", "clear", "select", "check", "press", "scroll", "wait", "click_point", "drag", "webmcp_discover", "webmcp_invoke"]);
+  const pageOps = new Set(["read", "inspect", "locate", "click", "double_click", "hover", "focus", "fill", "type", "clear", "select", "check", "press", "scroll", "wait", "click_point", "drag", "webmcp_discover", "webmcp_invoke", "page_batch"]);
+  const NON_SHADOW_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "PATH", "IMG", "BR", "HR", "META", "LINK"]);
+  const SENSITIVE_AUTOCOMPLETE = /(?:^|\s)(?:cc-number|cc-csc|cc-exp|one-time-code)(?:\s|$)/i;
+  function getShadowRootFast(el) {
+    if (!el || NON_SHADOW_TAGS.has(el.tagName)) return null;
+    return "openOrClosedShadowRoot" in el ? el.openOrClosedShadowRoot : el.shadowRoot;
+  }
+  function resolveAriaElements(el, propName, attrName) {
+    const reflected = el?.[propName];
+    if (Array.isArray(reflected) && reflected.length) return reflected.filter(Boolean);
+    const raw = el?.getAttribute?.(attrName);
+    if (!raw) return [];
+    const root = el.getRootNode?.() || document;
+    const out = [];
+    for (const id of raw.trim().split(/\s+/).filter(Boolean)) {
+      const target = root.getElementById?.(id) || document.getElementById?.(id);
+      if (target) out.push(target);
+    }
+    return out;
+  }
   function fail(code, message) { const error = Error(message); error.code = code; throw error; }
   function reference(el, observedName) {
     let ref = identities.get(el);
@@ -32,9 +51,9 @@
   }
   function labelOf(el) { return normalized(el.labels ? [...el.labels].map(label => label.textContent).join(" ") : ""); }
   function accessibleName(el) {
-    const labelled = el.getAttribute("aria-labelledby"), root = el.getRootNode();
-    if (labelled) {
-      const text = normalized(labelled.split(/\s+/).map(id => root.getElementById?.(id)?.textContent || "").join(" "));
+    const labelledEls = resolveAriaElements(el, "ariaLabelledByElements", "aria-labelledby");
+    if (labelledEls.length) {
+      const text = normalized(labelledEls.map(node => node.textContent || "").join(" "));
       if (text) return text;
     }
     const aria = el.getAttribute("aria-label");
@@ -49,7 +68,8 @@
     for (let i = 0; i < roots.length; i++) {
       for (const el of roots[i].querySelectorAll("*")) {
         result.push(el);
-        if (el.shadowRoot) roots.push(el.shadowRoot);
+        const sr = getShadowRootFast(el);
+        if (sr) roots.push(sr);
       }
     }
     return result;
@@ -69,7 +89,7 @@
       try {
         for (let i = 0; i < parts.length; i++) {
           elements = roots.flatMap(root => [...root.querySelectorAll(parts[i])]);
-          if (i < parts.length - 1) roots = elements.map(el => el.shadowRoot).filter(Boolean);
+          if (i < parts.length - 1) roots = elements.map(getShadowRootFast).filter(Boolean);
         }
       } catch (_) { fail("INVALID_SELECTOR", "Invalid CSS selector"); }
     } else if (semanticArgs(args)) elements = allElements();
@@ -95,8 +115,14 @@
     return matches[0];
   }
   function visible(el, measuredRect = null) {
-    const style = getComputedStyle(el), rect = measuredRect && typeof measuredRect === "object" ? measuredRect : el.getBoundingClientRect();
-    return el.isConnected && style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse" && rect.width > 0 && rect.height > 0;
+    if (!el?.isConnected) return false;
+    const style = getComputedStyle(el);
+    if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") return false;
+    if (typeof el.checkVisibility === "function" && style.display !== "contents") {
+      if (!el.checkVisibility({checkOpacity: false, checkVisibilityCSS: true})) return false;
+    }
+    const rect = measuredRect && typeof measuredRect === "object" ? measuredRect : el.getBoundingClientRect();
+    return rect.width > 0 && rect.height > 0;
   }
   function enabled(el) { return !el.matches(":disabled") && el.getAttribute("aria-disabled") !== "true"; }
   function actionable(el, args, editing = false) {
@@ -135,11 +161,60 @@
     if (!Array.isArray(args.responseFields) || args.responseFields.length > descriptorFields.size || args.responseFields.some(field => typeof field !== "string" || !descriptorFields.has(field))) fail("INVALID_ARGUMENT", "responseFields must contain known element descriptor fields");
     return new Set(args.responseFields);
   }
-  function describe(el, cache = new WeakMap(), selectors = true, fields = null) {
+  function compactOptions(optionEls, isAria = false, isDatalist = false) {
+    const options = [...optionEls];
+    const list = options.slice(0, 25).map(option => {
+      if (!isAria) {
+        const rawVal = (typeof option.value === "string" && option.value) ? option.value : (option.getAttribute?.("value") ?? "");
+        const text = normalized(option.text || option.textContent || option.innerText || rawVal).slice(0, 80);
+        const value = isDatalist && rawVal === "" && text ? text : (option.value ?? rawVal ?? text);
+        return text === value && !option.disabled && !option.selected ? value : {value, ...(text !== value ? {text} : {}), ...(option.selected ? {selected: true} : {}), ...(option.disabled ? {disabled: true} : {})};
+      }
+      const text = normalized(option.innerText || option.textContent || "").slice(0, 80);
+      const value = option.getAttribute?.("data-value") ?? option.getAttribute?.("value") ?? text;
+      const selected = option.getAttribute?.("aria-selected") === "true";
+      const disabled = option.getAttribute?.("aria-disabled") === "true";
+      return text === value && !disabled && !selected ? value : {value, ...(text !== value ? {text} : {}), ...(selected ? {selected: true} : {}), ...(disabled ? {disabled: true} : {})};
+    });
+    return {options: list, truncated: options.length > 25};
+  }
+  function comboboxOptions(el) {
+    for (const [prop, attr] of [["ariaControlsElements", "aria-controls"], ["ariaOwnsElements", "aria-owns"]]) {
+      for (const controlled of resolveAriaElements(el, prop, attr)) {
+        const found = controlled.querySelectorAll?.('[role="option"]') || [];
+        if (found.length) return found;
+      }
+    }
+    return [];
+  }
+  function portalComboboxOptions(el) {
+    const portalSelectors = ['[role="listbox"]', '.cdk-overlay-container [role="option"]', '[data-radix-popper-content-wrapper] [role="option"]', '.MuiPopper-root [role="option"]', '.ant-select-dropdown [role="option"]'];
+    const roots = [document];
+    const seen = new Set(), options = [];
+    const collect = node => {
+      if (!node || seen.has(node)) return;
+      if (node.getAttribute?.("role") === "option") { seen.add(node); options.push(node); return; }
+      for (const opt of node.querySelectorAll?.('[role="option"]') || []) {
+        if (!seen.has(opt)) { seen.add(opt); options.push(opt); }
+      }
+    };
+    for (const root of roots) {
+      for (const sel of [...portalSelectors, '[popover]:popover-open']) {
+        try {
+          for (const match of root.querySelectorAll?.(sel) || []) {
+            if (visible(match)) collect(match);
+          }
+        } catch (_) {}
+      }
+    }
+    return options;
+  }
+  function describe(el, cache = new WeakMap(), selectors = true, fields = null, consumedListboxes = null) {
     const wants = field => fields === null || fields.has(field);
     const rect = el.getBoundingClientRect();
     const observedName = wants("accessibleName") ? accessibleName(el).slice(0, 180) : undefined;
-    const result = {ref: reference(el, observedName), tag: el.tagName.toLowerCase(), role: roleOf(el), visible: visible(el, rect), enabled: enabled(el)};
+    const role = roleOf(el);
+    const result = {ref: reference(el, observedName), tag: el.tagName.toLowerCase(), role, visible: visible(el, rect), enabled: enabled(el)};
     if (wants("accessibleName")) result.accessibleName = observedName;
     if (wants("text")) {
       const label = el.getAttribute("aria-label") || (el.labels ? [...el.labels].map(label => label.textContent).join(" ") : "");
@@ -150,15 +225,43 @@
     if (wants("type") && el.type) result.type = el.type;
     if (wants("name") && el.name) result.name = el.name;
     if (wants("href") && el.href) result.href = el.getAttribute("href");
-    if (wants("checked") && typeof el.checked === "boolean") result.checked = el.checked;
-    // Select options travel with the control (requested via type or options) so agents need no extra inspect turn.
-    if (el.tagName === "SELECT" && el.options && (wants("type") || (fields !== null && fields.has("options")))) {
-      const options = [...el.options];
-      result.options = options.slice(0, 25).map(option => {
-        const text = option.text.trim().slice(0, 80);
-        return text === option.value && !option.disabled && !option.selected ? option.value : {value: option.value, ...(text !== option.value ? {text} : {}), ...(option.selected ? {selected: true} : {}), ...(option.disabled ? {disabled: true} : {})};
-      });
-      if (options.length > 25) result.optionsTruncated = true;
+    if (wants("checked")) {
+      if (el.hasAttribute?.("aria-checked")) result.checked = el.getAttribute("aria-checked") === "true";
+      else if (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio")) result.checked = Boolean(el.checked);
+    }
+    // Select, combobox/listbox, and datalist options travel with the control (requested via type or options) so agents need no extra inspect turn.
+    if (wants("type") || (fields !== null && fields.has("options"))) {
+      const docRoot = el.getRootNode?.() || document;
+      if (el.tagName === "SELECT" && el.options) {
+        const {options, truncated} = compactOptions(el.options, false);
+        result.options = options;
+        if (truncated) result.optionsTruncated = true;
+      } else if (role === "combobox" || role === "listbox") {
+        let optionEls = [];
+        if (role === "listbox") {
+          if (!consumedListboxes?.has(el)) optionEls = el.querySelectorAll?.('[role="option"]') || [];
+        } else {
+          optionEls = comboboxOptions(el);
+          if (!optionEls.length && el.getAttribute?.("aria-expanded") === "true") {
+            optionEls = portalComboboxOptions(el);
+          }
+        }
+        if (optionEls.length) {
+          const {options, truncated} = compactOptions(optionEls, true);
+          result.options = options;
+          if (truncated) result.optionsTruncated = true;
+        } else if (role === "combobox" && el.getAttribute?.("aria-expanded") === "false" && el.getAttribute?.("aria-haspopup") === "listbox") {
+          result.optionsLazy = true;
+        }
+      } else if (el.tagName === "INPUT" && el.getAttribute?.("list")) {
+        const listEl = docRoot.getElementById?.(el.getAttribute("list")) || document.getElementById?.(el.getAttribute("list"));
+        const optionEls = listEl?.querySelectorAll?.("option") || [];
+        if (optionEls.length) {
+          const {options, truncated} = compactOptions(optionEls, false, true);
+          result.options = options;
+          if (truncated) result.optionsTruncated = true;
+        }
+      }
     }
     return result;
   }
@@ -190,15 +293,22 @@
       maxY: Math.max(0, (windowTarget ? element.scrollHeight - innerHeight : target.scrollHeight - target.clientHeight))};
   }
   function setText(el, value, inputType = "insertText") {
-    const event = new InputEvent("beforeinput", {bubbles: true, cancelable: true, inputType, data: value});
+    const event = new InputEvent("beforeinput", {bubbles: true, cancelable: true, composed: true, inputType, data: value});
     if (!el.dispatchEvent(event)) fail("CANCELED", "Page canceled the input action");
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+      const prevValue = el.value;
       const proto = el instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
       Object.getOwnPropertyDescriptor(proto, "value").set.call(el, value);
       if (el.value !== value) fail("INVALID_VALUE", "Browser rejected this value for the input type");
+      try {
+        const unwrapped = el.wrappedJSObject || el;
+        if (unwrapped?._valueTracker && typeof unwrapped._valueTracker.setValue === "function") {
+          unwrapped._valueTracker.setValue(prevValue);
+        }
+      } catch (_) {}
     } else if (el.isContentEditable) el.textContent = value;
     else fail("NOT_EDITABLE", "Use input, textarea, or contenteditable");
-    el.dispatchEvent(new InputEvent("input", {bubbles: true, inputType, data: value}));
+    el.dispatchEvent(new InputEvent("input", {bubbles: true, composed: true, inputType, data: value}));
   }
   function editableText(el) {
     if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) return el.value;
@@ -210,10 +320,10 @@
       const selection = el.getRootNode().getSelection?.() || window.getSelection();
       let range = selection?.rangeCount ? selection.getRangeAt(0) : null;
       if (!range || !el.contains(range.commonAncestorContainer)) { range = document.createRange(); range.selectNodeContents(el); range.collapse(false); }
-      if (!el.dispatchEvent(new InputEvent("beforeinput", {bubbles: true, cancelable: true, inputType, data: text}))) fail("CANCELED", "Page canceled the input action");
+      if (!el.dispatchEvent(new InputEvent("beforeinput", {bubbles: true, cancelable: true, composed: true, inputType, data: text}))) fail("CANCELED", "Page canceled the input action");
       range.deleteContents(); const node = document.createTextNode(text); range.insertNode(node); range.setStartAfter(node); range.collapse(true);
       selection?.removeAllRanges(); selection?.addRange(range);
-      el.dispatchEvent(new InputEvent("input", {bubbles: true, inputType, data: text})); return;
+      el.dispatchEvent(new InputEvent("input", {bubbles: true, composed: true, inputType, data: text})); return;
     }
     const value = editableText(el), start = el.selectionStart ?? value.length, end = el.selectionEnd ?? value.length;
     setText(el, value.slice(0, start) + text + value.slice(end), inputType);
@@ -275,8 +385,10 @@
   }
   function hitAt(point) {
     let el = document.elementFromPoint(point.clientX, point.clientY);
-    while (el?.shadowRoot?.elementFromPoint) {
-      const inner = el.shadowRoot.elementFromPoint(point.clientX, point.clientY);
+    while (true) {
+      const sr = getShadowRootFast(el);
+      if (!sr?.elementFromPoint) break;
+      const inner = sr.elementFromPoint(point.clientX, point.clientY);
       if (!inner || inner === el) break;
       el = inner;
     }
@@ -367,7 +479,7 @@
       if (step > 0) value = min + Math.round((value - min) / step) * step;
       value = Number(Math.max(min, Math.min(max, value)).toPrecision(12));
       setText(target, String(value), "insertReplacementText");
-      target.dispatchEvent(new Event("change", {bubbles: true}));
+      target.dispatchEvent(new Event("change", {bubbles: true, composed: true}));
     }
     return {ok: true, ref: reference(target), from: {x: start.clientX, y: start.clientY}, to: {x: end.clientX, y: end.clientY}, steps, durationMs: duration, trustedEvents: false};
     } finally {
@@ -391,6 +503,84 @@
   // Apps rewrite their own URL encoding (%3A -> :) without navigating.
   function sameUrl(a, b) { try { return decodeURIComponent(a) === decodeURIComponent(b); } catch (_) { return a === b; } }
   function linked(a, b) { return composedContains(a, b) || composedContains(b, a); }
+  function waitForDomSettle(waitOpt, timeoutMs, targetEl = null) {
+    const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
+    const quietMs = typeof waitOpt === "number" ? Math.min(2000, Math.max(50, waitOpt)) : 80;
+    const maxMs = Math.min(5000, Math.max(quietMs + 100, Number(timeoutMs ?? 3000)));
+    const started = now();
+    if (typeof MutationObserver !== "function") {
+      return Promise.resolve({stable: document.readyState === "complete", waitedMs: 0, mutations: 0, readyState: document.readyState});
+    }
+    return new Promise(resolve => {
+      let finished = false, mutations = 0, quietTimer, maxTimer, rafId;
+      const styleThrottle = new WeakMap();
+      const hasEvents = typeof addEventListener === "function" && typeof removeEventListener === "function";
+      function cleanup() {
+        observer.disconnect();
+        clearTimeout(quietTimer);
+        clearTimeout(maxTimer);
+        if (rafId && typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafId);
+        if (hasEvents) {
+          removeEventListener("pagehide", onLeave);
+          removeEventListener("beforeunload", onLeave);
+          document.removeEventListener?.("readystatechange", onReadyState);
+        }
+      }
+      function finish(stable, extra) {
+        if (finished) return;
+        finished = true;
+        cleanup();
+        resolve({stable, waitedMs: Math.round(now() - started), mutations, readyState: document.readyState, ...extra});
+      }
+      function onLeave() { finish(false, {navigating: true}); }
+      function checkQuiet() {
+        if (finished) return;
+        if (document.readyState === "complete" || now() - started >= maxMs) {
+          if (typeof requestAnimationFrame === "function") {
+            rafId = requestAnimationFrame(() => {
+              if (finished) return;
+              rafId = requestAnimationFrame(() => finish(document.readyState === "complete"));
+            });
+          } else finish(document.readyState === "complete");
+        }
+      }
+      function bump() {
+        clearTimeout(quietTimer);
+        quietTimer = setTimeout(checkQuiet, quietMs);
+      }
+      function onReadyState() {
+        if (document.readyState === "complete") bump();
+      }
+      const observer = new MutationObserver(records => {
+        let significant = false;
+        const t = now();
+        for (const rec of records) {
+          if (rec.type === "attributes") {
+            if (targetEl && rec.target === targetEl && (rec.attributeName === "class" || rec.attributeName === "style")) continue;
+            if (rec.oldValue !== null && rec.target?.getAttribute?.(rec.attributeName) === rec.oldValue) continue;
+            if (rec.attributeName === "style" || rec.attributeName === "class") {
+              const last = styleThrottle.get(rec.target) || 0;
+              if (t - last < 200) continue;
+              styleThrottle.set(rec.target, t);
+            }
+          } else if (rec.type === "characterData") {
+            if (rec.oldValue !== null && rec.target?.nodeValue === rec.oldValue) continue;
+          }
+          significant = true;
+          break;
+        }
+        if (significant) { mutations++; bump(); }
+      });
+      observer.observe(document, {subtree: true, childList: true, attributes: true, attributeOldValue: true, characterData: true, characterDataOldValue: true});
+      if (hasEvents) {
+        addEventListener("pagehide", onLeave);
+        addEventListener("beforeunload", onLeave);
+        document.addEventListener?.("readystatechange", onReadyState);
+      }
+      maxTimer = setTimeout(() => finish(false), maxMs);
+      bump();
+    });
+  }
   async function observeEffect(el, action) {
     if (typeof MutationObserver !== "function" || typeof addEventListener !== "function") return action();
     const url = location.href, state = targetState(el);
@@ -437,6 +627,29 @@
   async function execute(op, args = {}) {
     if (!pageOps.has(op)) fail("UNSUPPORTED_OPERATION", "Unsupported page operation");
     if (args.expectedDocumentId !== undefined && args.expectedDocumentId !== epoch) fail("STALE_REFERENCE", "Document changed; observe the current page before acting");
+    if (op === "page_batch") {
+      const steps = Array.isArray(args.steps) ? args.steps : [];
+      const results = [], startUrl = location.href;
+      for (let index = 0; index < steps.length; index++) {
+        const step = steps[index];
+        try {
+          const result = await execute(step.op, step.args || {});
+          results.push({op: step.op, result});
+        } catch (error) {
+          return {results, completed: results.length, error: {index, code: error.code || "ACTION_ERROR", message: error.message}};
+        }
+        if (index < steps.length - 1) {
+          if (!sameUrl(location.href, startUrl)) {
+            return {results, completed: results.length, error: {index: index + 1, code: "STALE_REFERENCE", message: "Page URL changed during batch; observe before continuing"}};
+          }
+          if (["fill", "type", "clear", "check", "select"].includes(step.op)) {
+            await Promise.resolve();
+            if (typeof requestAnimationFrame === "function") await renderFrame();
+          }
+        }
+      }
+      return {results, completed: results.length};
+    }
     const responseFields = op === "read" || op === "locate" ? selectedResponseFields(args) : null;
     if (op === "webmcp_discover" || op === "webmcp_invoke") {
       if (typeof createWebMCPAdapter !== "function" || typeof normalizeWebMCPSettings !== "function") fail("WEBMCP_ADAPTER_MISSING", "Reload this tab to load the fixed WebMCP adapter");
@@ -453,6 +666,7 @@
     if (op === "click_point") { const start = viewportPoint(args.x, args.y), hit = hitAt(start); return hit ? observeEffect(hit, () => coordinateAction(op, args)) : coordinateAction(op, args); }
     if (op === "drag") return coordinateAction(op, args);
     if (op === "wait") {
+      if (args.state === "settled") return await waitForDomSettle(args.waitForSettle ?? true, args.timeoutMs);
       const timeout = Math.min(15000, Math.max(0, Number(args.timeoutMs ?? 5000))), state = args.state || "visible";
       if (!["visible", "hidden", "attached", "detached"].includes(state)) fail("INVALID_ARGUMENT", "Unknown wait state");
       return await new Promise((resolve, reject) => {
@@ -475,19 +689,57 @@
       if (!root) return {url: location.href, title: document.title, readyState: document.readyState, text: "", elements: [], scroll: position(window), viewport: viewportInfo()};
       const limit = Math.min(100000, Math.max(0, Number(args.textLimit ?? 12000))), max = Math.min(500, Math.max(0, Number(args.maxElements ?? 120)));
       const offset = Math.max(0, Number(args.offset || 0)), textOffset = Math.max(0, Number(args.textOffset || 0)), cache = new WeakMap();
-      const text = args.text === false ? "" : root.innerText || root.textContent || "";
-      const selector = "a,button,input,textarea,select,[role=button],[role=textbox],[contenteditable=true],summary";
-      const candidates = [], roots = [root];
+      const rawText = args.text === false ? "" : root.innerText || root.textContent || "";
+      const text = rawText ? rawText.replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trim() : "";
+      const selector = "a,button,input,textarea,select,[role=button],[role=textbox],[role=combobox],[role=listbox],[role=checkbox],[role=radio],[role=switch],[role=tab],[role=menuitem],[role=searchbox],[role=spinbutton],[role=slider],[contenteditable=true],summary";
+      const candidates = [], iframes = [], roots = [root];
       if (max > 0 && root.matches?.(selector)) candidates.push(root);
       for (let i = 0; max > 0 && i < roots.length; i++) {
         for (const el of roots[i].querySelectorAll(selector)) candidates.push(el);
-        for (const el of roots[i].querySelectorAll("*")) if (el.shadowRoot) roots.push(el.shadowRoot);
+        for (const frame of roots[i].querySelectorAll("iframe")) {
+          if (frame.tagName === "IFRAME" && iframes.length < 10 && visible(frame)) {
+            const rawSrc = frame.getAttribute("src") || "";
+            const cleanSrc = rawSrc.startsWith("about:") || rawSrc.startsWith("data:") ? rawSrc.slice(0, 80) : rawSrc.split(/[?#]/)[0];
+            const childFrameId = typeof browser.runtime?.getFrameId === "function" ? (() => { try { return browser.runtime.getFrameId(frame); } catch (_) { return null; } })() : null;
+            iframes.push({
+              ...(Number.isInteger(childFrameId) ? {childFrameId} : {}),
+              ...(cleanSrc ? {src: cleanSrc} : {}),
+              ...(frame.title ? {title: frame.title.slice(0, 120)} : {}),
+              ...(frame.name ? {name: frame.name.slice(0, 80)} : {}),
+              ...(frame.id ? {id: frame.id.slice(0, 80)} : {})
+            });
+          }
+        }
+        for (const el of roots[i].querySelectorAll("*")) { const sr = getShadowRootFast(el); if (sr) roots.push(sr); }
       }
       const selected = args.includeHidden ? candidates : candidates.filter(visible);
+      const wantsOptions = responseFields === null || responseFields.has("type") || responseFields.has("options");
+      const consumedListboxes = new Set();
+      if (wantsOptions) {
+        for (const el of selected) {
+          if (roleOf(el) === "combobox") {
+            for (const [prop, attr] of [["ariaControlsElements", "aria-controls"], ["ariaOwnsElements", "aria-owns"]]) {
+              let foundAny = false;
+              for (const controlled of resolveAriaElements(el, prop, attr)) {
+                if ((controlled.querySelectorAll?.('[role="option"]')?.length || 0) > 0) {
+                  consumedListboxes.add(controlled);
+                  foundAny = true;
+                  break;
+                }
+              }
+              if (foundAny) break;
+            }
+          }
+        }
+      }
+      const filteredSelected = consumedListboxes.size
+        ? selected.filter(el => !(consumedListboxes.has(el) && roleOf(el) === "listbox" && !accessibleName(el)))
+        : selected;
       return {url: location.href, title: document.title, readyState: document.readyState,
         text: text.slice(textOffset, textOffset + limit), textLength: text.length, textTruncated: textOffset + limit < text.length,
-        elements: selected.slice(offset, offset + max).map(el => describe(el, cache, args.selectors !== false, responseFields)),
-        elementCount: max > 0 ? selected.length : null, ...(max === 0 ? {elementsComplete: false} : {}), nextOffset: offset + max < selected.length ? offset + max : null,
+        elements: filteredSelected.slice(offset, offset + max).map(el => describe(el, cache, args.selectors !== false, responseFields, consumedListboxes)),
+        elementCount: max > 0 ? filteredSelected.length : null, ...(max === 0 ? {elementsComplete: false} : {}), nextOffset: offset + max < filteredSelected.length ? offset + max : null,
+        ...(iframes.length ? {iframes} : {}),
         scroll: position(window), viewport: viewportInfo(), documentId: epoch};
     }
     // CSS selectors also match hidden copies (app shells keep many); semantic queries already skip them.
@@ -522,18 +774,26 @@
       const result = describe(el);
       result.focused = el === el.getRootNode().activeElement;
       result.readOnly = !!el.readOnly;
-      if ("value" in el && el.type !== "password") result.value = String(el.value).slice(0, 4096);
+      if ("value" in el) {
+        const ac = el.getAttribute?.("autocomplete") || "";
+        if (el.type === "password" || SENSITIVE_AUTOCOMPLETE.test(ac)) result.value = "•••";
+        else result.value = String(el.value).slice(0, 4096);
+      }
       if (el instanceof HTMLSelectElement) result.options = [...el.options].map(option => ({value: option.value, text: option.text, selected: option.selected, disabled: option.disabled}));
       if (el.isContentEditable) result.value = el.textContent.slice(0, 4096);
       if (args.layout === true) result.layout = layoutInfo(el);
       return result;
     }
     actionable(el, args, ["fill", "type", "clear", "press"].includes(op));
-    if (op === "click" || op === "double_click") return observeEffect(el, async () => {
-      const point = await mouseClick(el, args, 1);
-      if (op === "double_click") { await mouseClick(el, args, 2); el.dispatchEvent(new MouseEvent("dblclick", {...point, detail: 2})); }
-      return {ok: true, ref: reference(el)};
-    });
+    if (op === "click" || op === "double_click") {
+      const res = await observeEffect(el, async () => {
+        const point = await mouseClick(el, args, 1);
+        if (op === "double_click") { await mouseClick(el, args, 2); el.dispatchEvent(new MouseEvent("dblclick", {...point, detail: 2})); }
+        return {ok: true, ref: reference(el)};
+      });
+      if (args.waitForSettle) res.pageSettle = await waitForDomSettle(args.waitForSettle, args.timeoutMs, el);
+      return res;
+    }
     if (op === "hover") {
       const point = await pointer(el, args);
       for (const name of ["mouseover", "mouseenter", "mousemove"]) el.dispatchEvent(new MouseEvent(name, {...point, bubbles: name !== "mouseenter"}));
@@ -549,17 +809,39 @@
           el.dispatchEvent(new KeyboardEvent("keyup", {key, code: keyboardCode(key), bubbles: true}));
         }
       } else setText(el, text, op === "clear" ? "deleteContentBackward" : "insertText");
-      el.dispatchEvent(new Event("change", {bubbles: true}));
+      el.dispatchEvent(new Event("change", {bubbles: true, composed: true}));
       return {ok: true, length: editableText(el).length};
     }
     if (op === "select") {
-      if (!(el instanceof HTMLSelectElement)) fail("INVALID_TARGET", "select requires a select element");
-      const values = args.values || [String(args.value ?? "")];
-      if (!Array.isArray(values) || !values.length || (!el.multiple && values.length !== 1)) fail("INVALID_ARGUMENT", "Invalid selected values");
-      for (const value of values) if (![...el.options].some(option => option.value === value && !option.disabled && !option.parentElement.disabled)) fail("INVALID_VALUE", "Option missing or disabled");
-      for (const option of el.options) option.selected = values.includes(option.value);
-      el.dispatchEvent(new Event("input", {bubbles: true})); el.dispatchEvent(new Event("change", {bubbles: true}));
-      return {values: [...el.selectedOptions].map(option => option.value)};
+      if (el instanceof HTMLSelectElement) {
+        const values = args.values || [String(args.value ?? "")];
+        if (!Array.isArray(values) || !values.length || (!el.multiple && values.length !== 1)) fail("INVALID_ARGUMENT", "Invalid selected values");
+        for (const value of values) if (![...el.options].some(option => option.value === value && !option.disabled && !option.parentElement.disabled)) fail("INVALID_VALUE", "Option missing or disabled");
+        for (const option of el.options) option.selected = values.includes(option.value);
+        el.dispatchEvent(new Event("input", {bubbles: true, composed: true})); el.dispatchEvent(new Event("change", {bubbles: true, composed: true}));
+        return {values: [...el.selectedOptions].map(option => option.value)};
+      }
+      if (roleOf(el) === "combobox") {
+        const values = args.values || [String(args.value ?? "")];
+        if (!Array.isArray(values) || values.length !== 1 || !values[0]) fail("INVALID_ARGUMENT", "Invalid selected values");
+        const targetValue = values[0];
+        const findOption = () => {
+          const candidates = [...comboboxOptions(el), ...portalComboboxOptions(el)];
+          return candidates.find(opt => opt.getAttribute?.("aria-disabled") !== "true" && (opt.getAttribute?.("data-value") === targetValue || opt.getAttribute?.("value") === targetValue || normalized(opt.innerText || opt.textContent) === normalized(targetValue)));
+        };
+        let matched = findOption();
+        if (!matched) {
+          if (el.getAttribute?.("aria-expanded") !== "true") {
+            await mouseClick(el, args, 1);
+            await waitForDomSettle(80, args.timeoutMs, el);
+          }
+          matched = findOption();
+        }
+        if (!matched) fail("INVALID_VALUE", "Option missing or disabled");
+        await mouseClick(matched, args, 1);
+        return {values: [targetValue]};
+      }
+      fail("INVALID_TARGET", "select requires a select element");
     }
     if (op === "check") {
       if (!(el instanceof HTMLInputElement) || !["checkbox", "radio"].includes(el.type)) fail("INVALID_TARGET", "check requires checkbox or radio");
@@ -568,7 +850,11 @@
       if (el.checked !== checked) el.click();
       return {checked: el.checked};
     }
-    if (op === "press") return observeEffect(el, () => pressKey(el, args));
+    if (op === "press") {
+      const res = await observeEffect(el, () => pressKey(el, args));
+      if (args.waitForSettle) res.pageSettle = await waitForDomSettle(args.waitForSettle, args.timeoutMs, el);
+      return res;
+    }
     fail("UNSUPPORTED_OPERATION", "Unsupported page operation");
   }
   function keyboardCode(key) {
