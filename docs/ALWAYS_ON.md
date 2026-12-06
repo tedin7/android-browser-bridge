@@ -5,13 +5,31 @@ across closed sessions, crashes and reboots. Names in angle brackets are
 placeholders: keep your real hosts, addresses and device names in a private
 note, never in this repository.
 
+## Topology options
+
+### Option A: Direct `autossh` + `Termux:Boot` (recommended)
+
 ```
-Android (Termux)              <relay-host>                  <agent-host>
-broker 127.0.0.1:8766  <-ssh -R-  127.0.0.1:<relay-port>  <-ssh -R-  127.0.0.1:<agent-port>
+Android (Termux)                        <agent-host>
+broker 127.0.0.1:8766  <-autossh -R-    127.0.0.1:18767
 ```
 
-Agents on `<agent-host>` use `http://127.0.0.1:<agent-port>`. Every hop listens
+Agents on `<agent-host>` connect to `http://127.0.0.1:18767`. Every hop listens
 on loopback only; the broker keeps its own authentication.
+
+### Option B: Tailscale direct mesh vs SSH reverse tunnel
+
+- **SSH reverse tunnel (`autossh`)**: works across NAT/CGNAT with no extra agent
+  software on Android beyond Termux + `autossh`, and keeps the broker bound to
+  `127.0.0.1:8766` on the phone and `127.0.0.1:18767` on `<agent-host>`.
+- **Tailscale direct mesh**: if both Android and `<agent-host>` are on the same
+  Tailscale tailnet, `autossh` can target `<agent-host>` over Tailscale's
+  MagicDNS name or private `100.64.0.0/10` address for lower latency across
+  Wi-Fi/cellular handoffs.
+- **Intermediate `<relay-host>` (optional)**: if Android cannot reach
+  `<agent-host>` directly, forward `127.0.0.1:8766` from Android to
+  `<relay-host>` and run [scripts/relay-tunnel.service](../scripts/relay-tunnel.service)
+  on `<relay-host>` to forward onward to `<agent-host>` on port `18767`.
 
 ## Why processes die on Android
 
@@ -29,67 +47,119 @@ tmux server started from Termux), never from inside a proot session. Check with:
 grep TracerPid /proc/<pid>/status   # 0 means no proot tracer
 ```
 
-## 1. Supervisor on Android (Termux)
+### Android Doze & Phantom Process Killer mitigation
 
-A small loop restarts the broker and the first tunnel when they disappear and
-keeps Android from suspending Termux:
+1. **Acquire a Termux wake lock**: the supervisor calls `termux-wake-lock` so
+   Android does not suspend Termux when the screen turns off.
+2. **Disable battery optimization**: in Android Settings -> Apps, set both
+   **Termux** and **Termux:Boot** to *Unrestricted* (exempt from battery
+   optimization / Doze).
+3. **Disable Phantom Process Killer (Android 12+)**: from a host with ADB,
+   raise the phantom process limit so Android does not kill background Termux
+   worker processes:
 
-```sh
-#!/data/data/com.termux/files/usr/bin/bash
-set -u
-termux-wake-lock
-while true; do
-  if ! curl -s -m 5 -o /dev/null http://127.0.0.1:8766/health; then
-    nohup proot-distro login <distro> -- python3 <path>/android-browser-mcp.pyz \
-      --broker-only --local --port 8766 --state-dir <state-dir> >>broker.log 2>&1 &
-    sleep 10
-  fi
-  if ! pgrep -f -- "-R 127.0.0.1:<relay-port>:127.0.0.1:8766" >/dev/null; then
-    ssh -f -T -N -o BatchMode=yes -o ExitOnForwardFailure=yes \
-      -o ServerAliveInterval=15 -o ServerAliveCountMax=2 \
-      -R 127.0.0.1:<relay-port>:127.0.0.1:8766 <relay-host>
-  fi
-  sleep 30
-done
-```
+   ```sh
+   adb shell "/system/bin/device_config set_sync_disabled_for_tests persistent"
+   adb shell "/system/bin/device_config put activity_manager max_phantom_processes 2147483647"
+   ```
 
-- Guard against a second copy (a pid file is enough).
-- Start it at boot with a Termux:Boot script in `~/.termux/boot/`.
-- To start it now without a visible window, ask an existing Termux tmux server
-  to create a dedicated one, so it is not a child of any proot session:
-  `tmux run-shell -b "tmux -S ~/.bridge.sock new-session -d <supervisor>"`.
+## 1. Supervisor & Termux:Boot on Android
 
-## 2. Service on the relay host (systemd)
-
-```ini
-[Unit]
-Description=Browser Bridge tunnel to <agent-host>
-After=network-online.target
-Wants=network-online.target
-
-[Service]
-ExecStart=/usr/bin/ssh -T -N -o BatchMode=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=10 -o ServerAliveInterval=15 -o ServerAliveCountMax=2 -R 127.0.0.1:<agent-port>:127.0.0.1:<relay-port> <agent-host>
-Restart=always
-RestartSec=10
-
-[Install]
-WantedBy=multi-user.target
-```
-
-`ExitOnForwardFailure` makes ssh exit if the remote port is still held by a
-stale connection; systemd then retries every 10 seconds until it is free.
-
-## 3. Check every hop
+Install dependencies in Termux:
 
 ```sh
-curl -s http://127.0.0.1:8766/health              # on Android
-curl -s http://127.0.0.1:<relay-port>/health      # on <relay-host>
-curl -s http://127.0.0.1:<agent-port>/health      # on <agent-host>
+pkg install -y python autossh tmux curl termux-api
 ```
 
-All three return `{"ok":true,...}`. If only the last hop fails, restart the
-service on the relay host; if the first two fail, the supervisor on Android is
-not running.
+Create your private tunnel config at `~/.config/android-browser-bridge/tunnel.env`
+with `0600` permissions:
+
+```sh
+mkdir -p ~/.config/android-browser-bridge ~/.local/share/android-browser-bridge
+cat > ~/.config/android-browser-bridge/tunnel.env <<'EOF'
+REMOTE_HOST=<agent-host>
+REMOTE_AGENT_PORT=18767
+LOCAL_BROKER_PORT=8766
+EOF
+chmod 600 ~/.config/android-browser-bridge/tunnel.env
+```
+
+Install the supervisor ([scripts/termux-bridge-supervisor.sh](../scripts/termux-bridge-supervisor.sh))
+and Termux:Boot entrypoint ([scripts/termux-boot-bridge.sh](../scripts/termux-boot-bridge.sh)):
+
+```sh
+cp scripts/termux-bridge-supervisor.sh ~/.local/share/android-browser-bridge/termux-bridge-supervisor.sh
+chmod +x ~/.local/share/android-browser-bridge/termux-bridge-supervisor.sh
+
+mkdir -p ~/.termux/boot
+cp scripts/termux-boot-bridge.sh ~/.termux/boot/20-browser-bridge
+chmod +x ~/.termux/boot/20-browser-bridge
+```
+
+What the supervisor and boot script do:
+
+- Acquire a singleton lock via `flock` (with PID-file fallback) so repeated
+  triggers never spawn duplicate supervisors.
+- Call `termux-wake-lock` and wait up to 30 seconds on boot for network /
+  Tailscale readiness.
+- Run `termux-bridge-supervisor.sh` inside a dedicated Termux `tmux` session
+  (`tmux -S ~/.browser-bridge.sock`) outside any `proot` session.
+- Supervise `127.0.0.1:8766/health` with fast exponential backoff
+  (`1s -> 2s -> 5s -> 10s -> 15s`).
+- Maintain the reverse tunnel with `autossh` (`AUTOSSH_GATETIME=0`,
+  `AUTOSSH_POLL=15`, `-M 0`, `ExitOnForwardFailure=yes`,
+  `ServerAliveInterval=10`, `ServerAliveCountMax=3`), falling back to a tight
+  `ssh` loop if `autossh` is unavailable.
+
+Validate the configuration safely without starting anything:
+
+```sh
+REMOTE_HOST=<agent-host> ./scripts/termux-bridge-supervisor.sh --dry-run
+```
+
+Start it immediately in Termux without waiting for a reboot:
+
+```sh
+~/.termux/boot/20-browser-bridge
+```
+
+## 2. Server `sshd_config` tuning (stale-port cleanup)
+
+When a phone drops off Wi-Fi or switches to cellular abruptly, the old SSH
+socket can linger on `<agent-host>` (or `<relay-host>`), blocking port `18767`
+and causing `ExitOnForwardFailure=yes` to reject reconnects until the dead
+session times out.
+
+Add these settings to `/etc/ssh/sshd_config` on `<agent-host>` (and `<relay-host>`
+if used) and reload `sshd`:
+
+```sshconfig
+ClientAliveInterval 10
+ClientAliveCountMax 3
+AllowTcpForwarding remote
+```
+
+This ensures `sshd` drops dead mobile sessions and frees port `18767` within
+`<= 30` seconds.
+
+If you use an intermediate `<relay-host>`, install
+[scripts/relay-tunnel.service](../scripts/relay-tunnel.service) as a hardened
+systemd unit using `autossh` (`AUTOSSH_GATETIME=0`, `Restart=always`,
+`RestartSec=5`).
+
+## 3. Quick 1-command health checks
+
+```sh
+curl -fsS http://127.0.0.1:8766/health    # on Android (local broker)
+curl -fsS http://127.0.0.1:18767/health   # on <agent-host> (forwarded tunnel)
+```
+
+Both return `{"ok":true,...}`. On Android, attach to the supervisor tmux
+session anytime with:
+
+```sh
+tmux -S ~/.browser-bridge.sock attach -t browser-bridge
+```
 
 ## Keeping this repository public-safe
 
