@@ -1,8 +1,16 @@
-#!/data/data/com.termux/files/usr/bin/env bash
+#!/data/data/com.termux/files/usr/bin/bash
 set -euo pipefail
 
 # Termux:Boot entrypoint for Android Browser Bridge.
+# Direct full-prefix shebang is used because termux-exec LD_PRELOAD is absent
+# during Termux:Boot.
 # Copy to ~/.termux/boot/20-browser-bridge and run: chmod +x ~/.termux/boot/20-browser-bridge
+#
+# Optional ~/.bashrc guard to recover automatically if Termux is reopened after
+# a manual force-stop:
+#   if ! tmux -S "$HOME/.browser-bridge.sock" has-session -t browser-bridge 2>/dev/null; then
+#     "$HOME/.termux/boot/20-browser-bridge" >/dev/null 2>&1 &
+#   fi
 
 CONFIG_FILE="${BRIDGE_TUNNEL_ENV:-$HOME/.config/android-browser-bridge/tunnel.env}"
 TMUX_SOCKET="${BRIDGE_TMUX_SOCKET:-$HOME/.browser-bridge.sock}"
