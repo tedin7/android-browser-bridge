@@ -360,27 +360,28 @@ async function execute(command, current) {
       } catch (_) {}
     }
     const domIframes = Array.isArray(result.iframes) ? result.iframes : [];
-    if (childFrames.length > 0 || domIframes.length > 0) {
-      if (childFrames.length > 0) {
-        result.frames = childFrames.slice(0, 10).map((frame, index) => {
-          const baseUrl = (frame.url || "").split(/[?#]/)[0];
-          const meta = domIframes.find(item => item.src && (frame.url === item.src || baseUrl === item.src || frame.url?.startsWith(item.src))) || (domIframes.length === childFrames.length ? domIframes[index] : null);
-          return {
-            frameId: frame.frameId,
-            parentFrameId: frame.parentFrameId,
-            url: frame.url,
-            ...(meta?.title ? {title: meta.title} : {}),
-            ...(meta?.name ? {name: meta.name} : {})
-          };
-        });
-      } else {
-        result.frames = domIframes.slice(0, 10).map(item => ({
-          ...(item.src ? {url: item.src} : {}),
-          ...(item.title ? {title: item.title} : {}),
-          ...(item.name ? {name: item.name} : {}),
-          ...(item.id ? {id: item.id} : {})
-        }));
-      }
+    if (childFrames.length > 0) {
+      const used = new Set();
+      result.frames = childFrames.slice(0, 10).map((frame, index) => {
+        const baseUrl = (frame.url || "").split(/[?#]/)[0];
+        let matchIdx = domIframes.findIndex((item, i) => !used.has(i) && item.src && (frame.url === item.src || baseUrl === item.src || frame.url?.startsWith(item.src)));
+        if (matchIdx < 0 && frame.url === "about:blank") {
+          matchIdx = domIframes.findIndex((item, i) => !used.has(i) && (!item.src || item.src === "about:blank"));
+        }
+        if (matchIdx < 0 && index < domIframes.length && !used.has(index)) {
+          matchIdx = index;
+        }
+        const meta = matchIdx >= 0 ? (used.add(matchIdx), domIframes[matchIdx]) : null;
+        return {
+          frameId: frame.frameId,
+          parentFrameId: frame.parentFrameId,
+          url: frame.url,
+          ...(meta?.title ? {title: meta.title} : {}),
+          ...(meta?.name ? {name: meta.name} : {}),
+          ...(meta?.id ? {id: meta.id} : {})
+        };
+      });
+      delete result.iframes;
     }
     return result;
   }

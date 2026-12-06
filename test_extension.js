@@ -171,7 +171,7 @@ const browser={
       messages.push(msg);
       if(msg.op==='wait'&&msg.args.state==='settled')return {result:{stable:true,waitedMs:150,mutations:2,readyState:'complete'}};
       if(msg.op==='click')return {result:{ok:true,ref:'e1',...(msg.args.waitForSettle?{pageSettle:{stable:true,waitedMs:150,mutations:1,readyState:'complete'}}:{})}};
-      if(msg.op==='read')return {result:{url:tab.url,title:'Main',readyState:'complete',text:'hi',elements:[],iframes:[{src:'https://frame.example/embed',title:'Payment Frame',name:'pay'}],scroll:{x:0,y:0,maxX:0,maxY:0},viewport:{width:800,height:600}}};
+      if(msg.op==='read')return {result:{url:tab.url,title:'Main',readyState:'complete',text:'hi',elements:[],iframes:[{src:'https://frame.example/embed',title:'Payment Frame',name:'pay',id:'pay-frame'}],scroll:{x:0,y:0,maxX:0,maxY:0},viewport:{width:800,height:600}}};
       return {result:{ok:true}};
     },
     executeScript:async()=>{},
@@ -207,6 +207,8 @@ vm.runInContext(fs.readFileSync('extension/background.js','utf8').replace(/loop\
   assert.equal(readRes.frames[0].frameId,42);
   assert.equal(readRes.frames[0].title,'Payment Frame');
   assert.equal(readRes.frames[0].name,'pay');
+  assert.equal(readRes.frames[0].id,'pay-frame');
+  assert.equal(readRes.iframes,undefined);
   const caps=await ctx.execute({op:'capabilities'});
   assert.equal(caps.waitForSettle,true);assert.equal(caps.autoActivate,true);assert.equal(caps.matchAboutBlank,true);
   console.log('PASS: open autoActivate, batch waitForSettle inheritance, read frames discovery and capabilities.');
