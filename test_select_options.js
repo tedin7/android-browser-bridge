@@ -1,8 +1,19 @@
 /* read/locate carry select options so agents skip an inspect turn. */
 const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict');
 let handler;
-const document={title:'Fixture',readyState:'complete',visibilityState:'visible',scrollingElement:{scrollWidth:320,scrollHeight:600},documentElement:{getBoundingClientRect:()=>({width:320})},querySelectorAll:()=>[target]};
 const options=[{value:'alpha',text:'Alpha',selected:true,disabled:false},{value:'beta',text:'Beta',selected:false,disabled:false},{value:'x',text:'x',selected:false,disabled:false}];
+const ariaOpts=[
+  {innerText:'One',getAttribute:a=>a==='data-value'?'1':a==='aria-selected'?'true':null},
+  {innerText:'Two',getAttribute:a=>a==='value'?'2':null},
+  {innerText:'Three',getAttribute:()=>null}
+];
+const listbox={id:'lb',querySelectorAll:s=>s==='[role="option"]'?ariaOpts:[]};
+const datalist={id:'dl',querySelectorAll:s=>s==='option'?[{value:'d1',text:'Delta',selected:false,disabled:false},{value:'d2',text:'d2',selected:false,disabled:false}]:[]};
+const combobox={tagName:'DIV',nodeType:1,isConnected:true,id:'cb',parentElement:null,getRootNode:()=>document,getAttribute:a=>a==='role'?'combobox':a==='aria-controls'?'lb':null,hasAttribute:a=>a==='role'||a==='aria-controls',matches:()=>false,getBoundingClientRect:()=>({x:1,y:2,width:30,height:20}),innerText:'Combo',querySelectorAll:()=>[]};
+const dlInput={tagName:'INPUT',type:'text',nodeType:1,isConnected:true,id:'dli',parentElement:null,getRootNode:()=>document,getAttribute:a=>a==='list'?'dl':null,hasAttribute:a=>a==='list',matches:()=>false,getBoundingClientRect:()=>({x:1,y:2,width:30,height:20}),innerText:'',querySelectorAll:()=>[]};
+const ariaSwitch={tagName:'BUTTON',nodeType:1,isConnected:true,id:'sw',parentElement:null,getRootNode:()=>document,getAttribute:a=>a==='role'?'switch':a==='aria-checked'?'true':null,hasAttribute:a=>a==='role'||a==='aria-checked',matches:()=>false,getBoundingClientRect:()=>({x:1,y:2,width:30,height:20}),innerText:'Dark mode',querySelectorAll:()=>[]};
+const byId={lb:listbox,dl:datalist};
+const document={title:'Fixture',readyState:'complete',visibilityState:'visible',scrollingElement:{scrollWidth:320,scrollHeight:600},documentElement:{getBoundingClientRect:()=>({width:320})},getElementById:id=>byId[id]||null,querySelectorAll:s=>s==='#cb'?[combobox]:s==='#dli'?[dlInput]:s==='#sw'?[ariaSwitch]:[target]};
 const target={tagName:'SELECT',type:'select-one',name:'kind',options,nodeType:1,isConnected:true,id:'kind',parentElement:null,getRootNode:()=>document,getAttribute:()=>null,hasAttribute:()=>false,matches:()=>false,getBoundingClientRect:()=>({x:1,y:2,width:30,height:20}),innerText:'Kind',querySelectorAll:s=>s==='*'?[]:[target]};
 document.body=target;
 const win={visualViewport:null};
@@ -17,5 +28,11 @@ const run=(op,args)=>handler({type:'browser-bridge.command',engineVersion:contex
  assert(!out.error);assert.equal(out.result.elements[0].options,undefined);
  out=await run('locate',{selector:'#kind',selectors:false,responseFields:['options']});
  assert(!out.error);assert.equal(out.result.elements[0].options.length,3);
+ out=await run('locate',{selector:'#cb',selectors:false,responseFields:['accessibleName','type']});
+ assert(!out.error);assert.equal(JSON.stringify(out.result.elements[0].options),JSON.stringify([{value:'1',text:'One',selected:true},{value:'2',text:'Two'},'Three']));
+ out=await run('locate',{selector:'#dli',selectors:false,responseFields:['accessibleName','type']});
+ assert(!out.error);assert.equal(JSON.stringify(out.result.elements[0].options),JSON.stringify([{value:'d1',text:'Delta'},'d2']));
+ out=await run('locate',{selector:'#sw',selectors:false,responseFields:['accessibleName','checked']});
+ assert(!out.error);assert.equal(out.result.elements[0].checked,true);
  console.log('select options ok');
 })().catch(error=>{console.error(error);process.exit(1);});
