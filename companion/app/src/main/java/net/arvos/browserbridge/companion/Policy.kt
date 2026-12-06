@@ -4,8 +4,9 @@ import java.net.URI
 
 /** Pure policy functions: no Android context and no implicit target authority. */
 object Policy {
-    val operations = setOf("capabilities", "read", "locate", "inspect", "click", "fill", "back", "scroll", "foreground", "press")
+    val operations = setOf("capabilities", "read", "locate", "inspect", "click", "fill", "back", "scroll", "foreground", "press", "batch")
     val writes = setOf("click", "fill", "scroll", "back", "press")
+    fun batchNeedsApproval(stepOps: Iterable<String>): Boolean = stepOps.any { it in writes }
     private val packageName = Regex("[A-Za-z][A-Za-z0-9_]*(\\.[A-Za-z][A-Za-z0-9_]*)+")
     fun validPackage(value: String): Boolean = value.length <= 255 && packageName.matches(value)
     fun packages(text: String): Set<String> {
@@ -57,7 +58,22 @@ object Policy {
         fun contains(x: Int, y: Int) = x in left until right && y in top until bottom
         fun intersect(other: Box) = Box(maxOf(left, other.left), maxOf(top, other.top), minOf(right, other.right), minOf(bottom, other.bottom))
     }
-    data class Window(val id: Int, val layer: Int, val bounds: Box)
+    data class Window(
+        val id: Int,
+        val layer: Int,
+        val bounds: Box,
+        val type: Int = 1,
+        val packageName: String = "",
+        val focused: Boolean = false,
+        val active: Boolean = false
+    )
+    private val transparentOverlayHosts = setOf("com.oplus.pscanvas", "com.coloros.pscanvas", "com.oplus.exsystemservice")
+    private const val TYPE_ACCESSIBILITY_OVERLAY = 4
+    private const val TYPE_SPLIT_SCREEN_DIVIDER = 5
+    fun isTransparentOverlayHost(window: Window): Boolean =
+        (window.packageName in transparentOverlayHosts ||
+            window.type == TYPE_ACCESSIBILITY_OVERLAY ||
+            window.type == TYPE_SPLIT_SCREEN_DIVIDER) && !window.focused
     fun tapCentre(node: Box, target: Window): Pair<Int, Int>? {
         val visible = node.intersect(target.bounds)
         if (visible.empty) return null
@@ -74,6 +90,35 @@ object Policy {
      */
     fun blocks(point: Pair<Int, Int>, nodes: List<Content>?): Boolean =
         nodes == null || nodes.any { it.visible && (it.interactive || it.labelled) && it.bounds.contains(point.first, point.second) }
+    fun blocks(point: Pair<Int, Int>, nodes: List<Content>?, window: Window?): Boolean {
+        if (window == null || !isTransparentOverlayHost(window)) return blocks(point, nodes)
+        if (nodes == null) return false
+        val winArea = (window.bounds.right - window.bounds.left).toLong() * (window.bounds.bottom - window.bounds.top).toLong()
+        return nodes.any { node ->
+            if (!node.visible || !node.interactive || !node.bounds.contains(point.first, point.second)) return@any false
+            val nodeArea = (node.bounds.right - node.bounds.left).toLong() * (node.bounds.bottom - node.bounds.top).toLong()
+            val fullWindowWrapper = winArea > 0 && nodeArea * 5 > winArea * 4
+            !fullWindowWrapper
+        }
+    }
+    /** Start and end points for a directional swipe gesture inside [bounds]. */
+    fun scrollSwipePoints(bounds: Box, direction: String, distanceFraction: Double = 0.5): Pair<Pair<Int, Int>, Pair<Int, Int>>? {
+        if (bounds.empty) return null
+        val fraction = distanceFraction.coerceIn(0.1, 0.9)
+        val cx = bounds.left + (bounds.right - bounds.left) / 2
+        val cy = bounds.top + (bounds.bottom - bounds.top) / 2
+        val halfSpanX = ((bounds.right - bounds.left) * fraction / 2.0).toInt().coerceAtLeast(1)
+        val halfSpanY = ((bounds.bottom - bounds.top) * fraction / 2.0).toInt().coerceAtLeast(1)
+        fun clampX(x: Int) = x.coerceIn(bounds.left, (bounds.right - 1).coerceAtLeast(bounds.left))
+        fun clampY(y: Int) = y.coerceIn(bounds.top, (bounds.bottom - 1).coerceAtLeast(bounds.top))
+        return when (direction) {
+            "down" -> Pair(Pair(cx, clampY(cy + halfSpanY)), Pair(cx, clampY(cy - halfSpanY)))
+            "up" -> Pair(Pair(cx, clampY(cy - halfSpanY)), Pair(cx, clampY(cy + halfSpanY)))
+            "right" -> Pair(Pair(clampX(cx + halfSpanX), cy), Pair(clampX(cx - halfSpanX), cy))
+            "left" -> Pair(Pair(clampX(cx - halfSpanX), cy), Pair(clampX(cx + halfSpanX), cy))
+            else -> null
+        }
+    }
     /**
      * Tap point for a control without a clickable ancestor: the centre of the part of the
      * control inside its own window, refused when any higher window covers that point.

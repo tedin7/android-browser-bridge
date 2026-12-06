@@ -263,5 +263,31 @@ class HTTPTests(unittest.TestCase):
             api(self.url, device_token, "/api/poll", {"device": "tablet"})
 
 
+class NativeContractTests(unittest.TestCase):
+    def test_native_batch_and_scroll_argument_validation(self):
+        from bridge import validate_native_arguments
+        validate_native_arguments("scroll", {"direction": "down", "distance": 0.6})
+        validate_native_arguments("batch", {
+            "package": "org.example.app",
+            "steps": [
+                {"op": "click", "args": {"name": "Search", "settleMs": 200}},
+                {"op": "fill", "args": {"name": "Query", "value": "hello"}},
+                {"op": "scroll", "args": {"direction": "down"}},
+            ],
+        })
+        for op, bad_args in [
+            ("scroll", {"direction": "diagonal"}),
+            ("scroll", {"distance": 1.5}),
+            ("click", {"settleMs": 3000}),
+            ("click", {"steps": []}),
+            ("batch", {"steps": []}),
+            ("batch", {"steps": [{"op": "read", "args": {}}] * 16}),
+            ("batch", {"steps": [{"op": "batch", "args": {"steps": [{"op": "read", "args": {}}]}}]}),
+            ("batch", {"steps": [{"op": "click", "args": {"selector": "#x"}}]}),
+        ]:
+            with self.assertRaises(ValueError):
+                validate_native_arguments(op, bad_args)
+
+
 if __name__ == "__main__":
     unittest.main()
