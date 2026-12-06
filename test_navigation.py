@@ -57,6 +57,16 @@ class NavigationTests(unittest.TestCase):
         self.assertTrue(all(args['tabId']==7 for op,args in calls if op=='read'))
         self.assertEqual(calls[0][0],'open')
 
+    def test_open_returns_immediately_when_dispatch_has_complete_http_snapshot(self):
+        calls=[]
+        def dispatch(op,args):
+            calls.append((op,args))
+            return {'id':7,'url':'https://example.org/ready','readyState':'complete'}
+        result=execute_navigation(dispatch,'open',{'url':'https://example.org/ready','waitUntil':'complete'})
+        self.assertEqual(result['id'],7)
+        self.assertEqual(len(calls),1)
+        self.assertEqual(calls[0][0],'open')
+
     def test_timeout_dispatches_navigation_once_and_remains_uncertain(self):
         calls=[]
         def dispatch(op,args):calls.append(op);return snapshot() if op=='read' else {'id':7}

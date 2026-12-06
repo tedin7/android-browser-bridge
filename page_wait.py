@@ -23,10 +23,12 @@ def _tab(values):
     return {} if values.get('tabId') is None else {'tabId': values['tabId']}
 
 
-def read_page(dispatch, values, elements=READ_ELEMENTS, text=False):
+def read_page(dispatch, values, elements=READ_ELEMENTS, text=False, response_fields=None):
     args = {**_tab(values), 'text': bool(text), 'maxElements': elements, 'selectors': False}
     if text:
         args['textLimit'] = 600
+    if response_fields is not None:
+        args['responseFields'] = list(response_fields)
     page = dispatch('read', args)
     return page if isinstance(page, dict) else {}
 
@@ -55,7 +57,7 @@ def settle(dispatch, values, *, need_ready=False, limit=SETTLE_LIMIT,
         # network already counts toward the pause before the next read.
         read_started = clock()
         try:
-            page = read_page(dispatch, values)
+            page = read_page(dispatch, values, response_fields=[])
         except Exception:
             # A document swap can briefly remove the page handler: tolerate a few failed reads.
             page = None

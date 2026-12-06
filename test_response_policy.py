@@ -182,5 +182,54 @@ class ResponsePolicyTests(unittest.TestCase):
         self.assertEqual(result['content'][0]['type'],'image');self.assertNotIn(data,result['content'][1]['text'])
         self.assertEqual(json.loads(result['content'][1]['text'])['results'][0]['result']['imageIndex'],0)
 
+    def test_compact_read_frames_whitespace_empty_attrs_and_native_noise(self):
+        from response_policy import native_elements
+        raw = {
+            'url': 'https://fixture.example/',
+            'title': 'Fixture',
+            'documentId': 'doc-1',
+            'readyState': 'complete',
+            'text': 'Hello    world\n\n\n\nNext   line',
+            'frames': [{'frameId': 1, 'parentFrameId': 0, 'url': 'https://sub.example/a?token=secret#top'}],
+            'elements': [
+                {'ref': 'e1', 'tag': 'select', 'role': 'combobox', 'type': 'select-one', 'accessibleName': '  Country   Code  ', 'name': '', 'href': '', 'value': '', 'visible': True, 'enabled': True, 'options': [{'value': 'us', 'text': 'US'}]},
+            ],
+            'pageSettle': {'stable': True, 'waitedMs': 50},
+            'optionsTruncated': True,
+        }
+        compact = project_response('read', raw, 'compact')
+        self.assertEqual(compact['text'], 'Hello world\n\nNext line')
+        self.assertEqual(compact['frames'], [{'frameId': 1, 'parentFrameId': 0, 'url': 'https://sub.example/a', 'urlQueryOmitted': True}])
+        el = compact['elements'][0]
+        self.assertEqual(el['accessibleName'], 'Country Code')
+        for dropped in ('name', 'href', 'type', 'value', 'visible', 'enabled'):
+            self.assertNotIn(dropped, el)
+        self.assertEqual(el['options'], [{'value': 'us', 'text': 'US'}])
+        mode, fields = response_options({'resultMode': 'fields', 'resultFields': ['text']})
+        filtered = project_response('read', raw, mode, fields)
+        self.assertEqual(filtered['pageSettle'], raw['pageSettle'])
+        self.assertTrue(filtered['optionsTruncated'])
+        kept, omitted = native_elements([
+            {'ref': 'v1', 'role': 'view', 'accessibleName': '', 'rect': {'x': 0, 'y': 0, 'width': 10, 'height': 10}},
+            {'ref': 'b1', 'role': 'button', 'accessibleName': 'OK', 'rect': {'x': 10, 'y': 10, 'width': 40, 'height': 20}},
+        ])
+        self.assertEqual([e['ref'] for e in kept], ['b1'])
+        self.assertEqual(omitted, 1)
+
+    def test_mcp_skips_redundant_settle_and_passes_through_wait_for_settle_batch(self):
+        import mcp_server
+        with patch('mcp_server.run_command', return_value={'ok': True, 'clicked': True, 'pageSettle': {'stable': True, 'elements': 5, 'waitedMs': 80}}) as dispatch, \
+             patch('mcp_server.page_wait.settle') as settle_mock:
+            res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev1', 'click', {'tabId': 1, 'ref': 'e1', 'waitForSettle': True})
+            self.assertTrue(res['pageSettle']['stable'])
+            settle_mock.assert_not_called()
+            self.assertEqual(dispatch.call_count, 1)
+        with patch('mcp_server.run_command', return_value={'results': [{'op': 'click', 'result': {'ok': True}}, {'op': 'read', 'result': {'elements': []}}], 'completed': 2}) as dispatch:
+            batch = {'tabId': 1, 'steps': [{'op': 'click', 'args': {'ref': 'e1', 'waitForSettle': True}}, {'op': 'read', 'args': {'maxElements': 20}}]}
+            res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev1', 'batch', batch)
+            self.assertEqual(res['completed'], 2)
+            self.assertEqual(dispatch.call_count, 1)
+            self.assertEqual(dispatch.call_args.args[3], 'batch')
+
 
 if __name__=='__main__': unittest.main()
