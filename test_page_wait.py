@@ -88,6 +88,16 @@ class SettleTest(unittest.TestCase):
         page = {'elements': [element('a', 'A'), element('b', 'B', visible=False)]}
         self.assertEqual(len(page_wait.visible_elements(page)), 1)
 
+    def test_settle_requests_minimal_response_fields(self):
+        seen_args = []
+        clock = Clock()
+        def dispatch(op, args):
+            seen_args.append((op, dict(args)))
+            return self.page(3)
+        evidence = page_wait.settle(dispatch, {'tabId': 5}, clock=clock, sleep=clock.sleep)
+        self.assertTrue(evidence['stable'])
+        self.assertTrue(all(op == 'read' and args.get('responseFields') == [] for op, args in seen_args))
+
 
 class ClickRecoveryTest(unittest.TestCase):
     HIDDEN = RuntimeError('NOT_VISIBLE: Element does not intersect the rendered viewport')

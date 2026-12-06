@@ -83,6 +83,8 @@ def execute_navigation(dispatch, op, args):
 
     command_args = {**args, "waitUntil": "none"}
     result = dispatch(op, command_args)
+    if op == "open" and _http_snapshot(result) and result.get("readyState") == "complete":
+        return result
     # The deadline bounds completion verification, rather than treating the
     # duration of the single navigation submission as permission to replay it.
     deadline = time.monotonic() + timeout
