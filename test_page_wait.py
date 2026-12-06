@@ -165,5 +165,36 @@ class ClickRecoveryTest(unittest.TestCase):
         self.assertNotIn('navigate', [c[0] for c in self.calls])
 
 
+class OpenSettleTargetTest(unittest.TestCase):
+    def test_open_settles_returned_tab_id(self):
+        import mcp_server
+        calls = []
+        clock = Clock()
+        real_settle = page_wait.settle
+
+        def fake_run_command(url, token, device, op, values, **kwargs):
+            calls.append((op, dict(values)))
+            if op == 'open':
+                return {'id': 42, 'url': values['url'], 'active': values.get('active', True)}
+            if op == 'read':
+                return {'readyState': 'complete', 'elements': [element('e1', 'Example')]}
+            raise AssertionError(f'unexpected op: {op}')
+
+        def fake_settle(dispatch, values, **kwargs):
+            return real_settle(dispatch, values, clock=clock, sleep=clock.sleep, **kwargs)
+
+        with patch.object(mcp_server, 'run_command', side_effect=fake_run_command), \
+             patch.object(mcp_server.page_wait, 'settle', side_effect=fake_settle):
+            result = mcp_server.execute_browser_command(
+                'http://127.0.0.1:0', 'tok', 'dev1', 'open', {'url': 'https://example.org', 'active': False}
+            )
+
+        self.assertEqual(result['id'], 42)
+        self.assertTrue(result['pageSettle']['stable'])
+        read_calls = [values for op, values in calls if op == 'read']
+        self.assertTrue(read_calls)
+        self.assertTrue(all(v.get('tabId') == 42 for v in read_calls))
+
+
 if __name__ == '__main__':
     unittest.main()
