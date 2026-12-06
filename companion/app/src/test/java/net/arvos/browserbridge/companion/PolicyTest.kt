@@ -163,4 +163,34 @@ class PolicyTest {
         assertNull(Policy.scrollSwipePoints(Policy.Box(0, 0, 0, 100), "down", 0.5))
         assertNull(Policy.scrollSwipePoints(box, "diagonal", 0.5))
     }
+    @Test fun coveringFiltersByDisplayIdAndTreatsWindowControlAsOccludingChrome() {
+        val target0 = Policy.Window(1, 5, Policy.Box(0, 0, 1000, 2000), displayId = 0)
+        val otherDisplay = Policy.Window(2, 10, Policy.Box(0, 0, 1000, 2000), displayId = 1)
+        assertTrue(Policy.covering(Pair(500, 500), target0, listOf(target0, otherDisplay)).isEmpty())
+        val target1 = Policy.Window(3, 5, Policy.Box(0, 0, 1000, 2000), displayId = 1)
+        assertEquals(listOf(otherDisplay), Policy.covering(Pair(500, 500), target1, listOf(target1, otherDisplay)))
+        val chrome = Policy.Window(4, 9, Policy.Box(0, 0, 1000, 80), type = Policy.TYPE_WINDOW_CONTROL, displayId = 0)
+        assertTrue(Policy.isOccludingChrome(chrome))
+        assertFalse(Policy.isTransparentOverlayHost(chrome))
+        assertTrue(Policy.blocks(Pair(500, 40), emptyList(), chrome))
+        assertFalse(Policy.blocks(Pair(500, 100), emptyList(), chrome))
+    }
+    @Test fun bestUnobstructedPointPicksLargestSubRectWhenCentreCovered() {
+        val window = Policy.Window(1, 5, Policy.Box(0, 0, 1000, 2000))
+        val node = Policy.Box(100, 100, 300, 200)
+        // Uncovered: returns geometric centre.
+        assertEquals(Pair(200, 150), Policy.bestUnobstructedPoint(node, window, emptyList()))
+        // Partial overlay covers the centre (200, 150) and left half (100..220), leaving 220..300 x 100..200 (80x100).
+        val leftOverlay = Policy.Box(100, 100, 220, 200)
+        assertEquals(Pair(260, 150), Policy.bestUnobstructedPoint(node, window, listOf(leftOverlay)))
+        // Tiny 4x100 sliver (< 8px wide) is rejected.
+        val almostFull = Policy.Box(100, 100, 296, 200)
+        assertNull(Policy.bestUnobstructedPoint(node, window, listOf(almostFull)))
+    }
+    @Test fun isMicroTargetDetectsSub12DpControls() {
+        assertTrue(Policy.isMicroTarget(Policy.Box(0, 0, 10, 10), 1.0f))
+        assertTrue(Policy.isMicroTarget(Policy.Box(0, 0, 20, 20), 2.0f))
+        assertFalse(Policy.isMicroTarget(Policy.Box(0, 0, 12, 12), 1.0f))
+        assertFalse(Policy.isMicroTarget(Policy.Box(0, 0, 48, 48), 3.0f))
+    }
 }
