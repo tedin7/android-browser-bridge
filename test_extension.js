@@ -24,6 +24,7 @@ vm.runInContext(fs.readFileSync("extension/background.js","utf8").replace(/loop\
   assert.equal(lastMessage.args.value,args.value);assert.equal(lastOptions.frameId,9);
   receiverMissing=true;assert.equal((await context.execute({op:"read"})).title,"Page");
   assert.equal(injection.file,"page.js");
+  assert.equal(injection.matchAboutBlank,true);
   await assert.rejects(context.execute({op:"batch",args:{steps:[{op:"read"},{op:"eval"},{op:"read"}]}}), /unsupported value/);
   assert.equal((await context.execute({op:"screenshot"})).mimeType,"image/jpeg");
   assert.equal((await context.execute({op:"frames"}))[0].frameId,0);
@@ -40,6 +41,7 @@ vm.runInContext(fs.readFileSync("extension/background.js","utf8").replace(/loop\
   await navigationChecks();
   await schedulerChecks();
   await transportChecks();
+  await extensionOptimizationChecks();
 })().catch(error=>{console.error(error);process.exitCode=1;});
 
 async function runRegression(script) {
@@ -152,4 +154,61 @@ async function expire(ms){await tick();const timer=[...timers.values()].find(t=>
  await expire(10000);await injectionTimeout;releaseInjection();await tick();assert.equal(afterInjectionCalls,1,'engine injection finishing after deadline cannot send the action again');
  console.log('PASS: bounded suspended-page deadline releases global barriers; late mismatch or missing receiver cannot redispatch.');
 })().catch(error=>{console.error(error);process.exitCode=1;});
+`;
+
+async function extensionOptimizationChecks(){await runRegression(EXTENSION_OPT);}
+const EXTENSION_OPT=String.raw`
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+const created=[],updated=[],focused=[],messages=[];
+const tab={id:11,windowId:5,url:'https://example.org',active:true,status:'complete'};
+const browser={
+  tabs:{
+    get:async id=>({...tab,id}),
+    query:async()=>[tab],
+    create:async args=>{created.push(args);return {...tab,active:args.active};},
+    update:async(id,args)=>{updated.push({id,args});return {...tab,...args};},
+    sendMessage:async(id,msg)=>{
+      messages.push(msg);
+      if(msg.op==='wait'&&msg.args.state==='settled')return {result:{stable:true,waitedMs:150,mutations:2,readyState:'complete'}};
+      if(msg.op==='click')return {result:{ok:true,ref:'e1',...(msg.args.waitForSettle?{pageSettle:{stable:true,waitedMs:150,mutations:1,readyState:'complete'}}:{})}};
+      if(msg.op==='read')return {result:{url:tab.url,title:'Main',readyState:'complete',text:'hi',elements:[],iframes:[{src:'https://frame.example/embed',title:'Payment Frame',name:'pay'}],scroll:{x:0,y:0,maxX:0,maxY:0},viewport:{width:800,height:600}}};
+      return {result:{ok:true}};
+    },
+    executeScript:async()=>{},
+    onUpdated:{addListener(){},removeListener(){}},
+    onRemoved:{addListener(){},removeListener(){}}
+  },
+  windows:{update:async(id,args)=>{focused.push({id,args});return {focused:true};}},
+  webNavigation:{getAllFrames:async()=>[{frameId:0,parentFrameId:-1,url:tab.url},{frameId:42,parentFrameId:0,url:'https://frame.example/embed?token=abc'}]},
+  storage:{onChanged:{addListener(){}}},
+  runtime:{getManifest:()=>({version:'1.0.4'}),onMessage:{addListener(){}},onInstalled:{addListener(){}}},
+  browserAction:{onClicked:{addListener(){}}}
+};
+const ctx=vm.createContext({URL,AbortController,setTimeout,clearTimeout,performance,browser});
+vm.runInContext(fs.readFileSync('extension/operations.generated.js','utf8'),ctx);
+vm.runInContext(fs.readFileSync('extension/background.js','utf8').replace(/loop\(\);\s*$/,''),ctx);
+(async()=>{
+  const opened=await ctx.execute({op:'open',args:{url:'https://example.org'}});
+  assert.equal(opened.id,11);assert.equal(opened.tabId,11);assert.equal(opened.active,true);assert.equal(opened.tabActivated,true);
+  assert.equal(created[0].active,true);assert.equal(updated[0].id,11);assert.equal(focused[0].id,5);
+  const bg=await ctx.execute({op:'open',args:{url:'https://example.org',autoActivate:false}});
+  assert.equal(bg.active,false);assert.equal(bg.tabActivated,false);assert.equal(created[1].active,false);
+  const batched=await ctx.execute({op:'batch',args:{tabId:11,waitForSettle:200,steps:[
+    {op:'click',args:{selector:'#go'}},
+    {op:'click',args:{selector:'#plain',waitForSettle:false}},
+    {op:'navigate',args:{url:'https://example.org/next'}}
+  ]}});
+  assert.equal(batched.completed,3);
+  assert.equal(batched.results[0].result.pageSettle.stable,true);
+  assert.equal(batched.results[1].result.pageSettle,undefined);
+  assert.equal(batched.results[2].result.pageSettle.stable,true);
+  const readRes=await ctx.execute({op:'read',args:{tabId:11}});
+  assert.equal(readRes.frames.length,1);
+  assert.equal(readRes.frames[0].frameId,42);
+  assert.equal(readRes.frames[0].title,'Payment Frame');
+  assert.equal(readRes.frames[0].name,'pay');
+  const caps=await ctx.execute({op:'capabilities'});
+  assert.equal(caps.waitForSettle,true);assert.equal(caps.autoActivate,true);assert.equal(caps.matchAboutBlank,true);
+  console.log('PASS: open autoActivate, batch waitForSettle inheritance, read frames discovery and capabilities.');
+})().catch(e=>{console.error(e);process.exitCode=1;});
 `;
