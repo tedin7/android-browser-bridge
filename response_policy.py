@@ -25,6 +25,8 @@ PROTECTED = frozenset({
     "windowFocusSupported", "windowFocusRequested", "windowFocused", "windowFocusError",
     "requested", "actual", "matched", "attempts", "desktopOnly", "affectsWindowTabs", "windowId", "mimeType", "imageIndex", "ok", "trustedEvents", "effect", "hint", "container", "duplicatesOmitted", "urlQueryOmitted", "urlTruncated", "ref", "nameTruncated", "hrefTruncated",
     "pageSettle", "autoRecovery", "optionsTruncated",
+    "tabSwitched", "optionsLazy", "occluded", "uncertainTree", "protected",
+    "elementsDelta", "mode", "baseSnapshotId",
 })
 RESULT_FIELDS = PROTECTED | frozenset({
     "text", "title", "elements", "ref", "tag", "role", "accessibleName", "name", "type", "href",
