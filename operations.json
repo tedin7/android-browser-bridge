@@ -111,6 +111,9 @@
             "minimum": 50,
             "maximum": 5000
           },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "workflowId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
@@ -221,6 +224,9 @@
             ],
             "minimum": 50,
             "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
           },
           "workflowId": {
             "type": "string",
@@ -818,6 +824,9 @@
             "minimum": 50,
             "maximum": 5000
           },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "expectedDocumentId": {
             "type": "string",
             "minLength": 1,
@@ -895,6 +904,17 @@
           },
           "pageSettle": {
             "type": "object"
+          },
+          "tabSwitched": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "integer"
+              },
+              "to": {
+                "type": "integer"
+              }
+            }
           }
         },
         "required": [
@@ -1157,6 +1177,9 @@
             "minimum": 50,
             "maximum": 5000
           },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "expectedDocumentId": {
             "type": "string",
             "minLength": 1,
@@ -1234,6 +1257,17 @@
           },
           "pageSettle": {
             "type": "object"
+          },
+          "tabSwitched": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "integer"
+              },
+              "to": {
+                "type": "integer"
+              }
+            }
           }
         },
         "required": [
@@ -1799,6 +1833,9 @@
             "minimum": 50,
             "maximum": 5000
           },
+          "autoActivate": {
+            "type": "boolean"
+          },
           "workflowId": {
             "type": "string",
             "pattern": "^[A-Za-z0-9_.:-]{1,128}$"
@@ -2240,6 +2277,9 @@
               ]
             }
           },
+          "optionsLazy": {
+            "type": "boolean"
+          },
           "layout": {
             "type": "object"
           }
@@ -2474,6 +2514,9 @@
                 },
                 "checked": {
                   "type": "boolean"
+                },
+                "optionsLazy": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -2530,6 +2573,9 @@
             ],
             "minimum": 50,
             "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
           },
           "workflowId": {
             "type": "string",
@@ -2745,6 +2791,9 @@
             ],
             "minimum": 50,
             "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
           }
         },
         "additionalProperties": false,
@@ -2840,6 +2889,17 @@
           },
           "pageSettle": {
             "type": "object"
+          },
+          "tabSwitched": {
+            "type": "object",
+            "properties": {
+              "from": {
+                "type": "integer"
+              },
+              "to": {
+                "type": "integer"
+              }
+            }
           }
         },
         "required": [
@@ -3053,6 +3113,9 @@
                 },
                 "checked": {
                   "type": "boolean"
+                },
+                "optionsLazy": {
+                  "type": "boolean"
                 }
               },
               "required": [
@@ -3191,6 +3254,9 @@
             ],
             "minimum": 50,
             "maximum": 5000
+          },
+          "autoActivate": {
+            "type": "boolean"
           },
           "workflowId": {
             "type": "string",
@@ -4151,6 +4217,9 @@
                     ]
                   },
                   "checked": {
+                    "type": "boolean"
+                  },
+                  "optionsLazy": {
                     "type": "boolean"
                   }
                 },
