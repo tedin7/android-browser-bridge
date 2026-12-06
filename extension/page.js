@@ -4,7 +4,7 @@
   if (globalThis.__browserBridgePageListener) browser.runtime.onMessage.removeListener(globalThis.__browserBridgePageListener);
   const engineVersion = "1.0.4";
   globalThis.__browserBridgePageVersion = engineVersion;
-  const epoch = Math.random().toString(36).slice(2, 10);
+  const epoch = Math.random().toString(36).slice(2, 6);
   let nextRef = 0;
   const identities = new WeakMap(), references = new Map();
   const pageOps = new Set(["read", "inspect", "locate", "click", "double_click", "hover", "focus", "fill", "type", "clear", "select", "check", "press", "scroll", "wait", "click_point", "drag", "webmcp_discover", "webmcp_invoke"]);
@@ -135,15 +135,16 @@
     if (!Array.isArray(args.responseFields) || args.responseFields.length > descriptorFields.size || args.responseFields.some(field => typeof field !== "string" || !descriptorFields.has(field))) fail("INVALID_ARGUMENT", "responseFields must contain known element descriptor fields");
     return new Set(args.responseFields);
   }
-  function compactOptions(optionEls, isAria = false) {
+  function compactOptions(optionEls, isAria = false, isDatalist = false) {
     const options = [...optionEls];
     const list = options.slice(0, 25).map(option => {
       if (!isAria) {
-        const text = (option.text ?? option.textContent ?? "").trim().slice(0, 80);
-        const value = option.value ?? text;
+        const rawVal = (typeof option.value === "string" && option.value) ? option.value : (option.getAttribute?.("value") ?? "");
+        const text = normalized(option.text || option.textContent || option.innerText || rawVal).slice(0, 80);
+        const value = isDatalist && rawVal === "" && text ? text : (option.value ?? rawVal ?? text);
         return text === value && !option.disabled && !option.selected ? value : {value, ...(text !== value ? {text} : {}), ...(option.selected ? {selected: true} : {}), ...(option.disabled ? {disabled: true} : {})};
       }
-      const text = (option.innerText || option.textContent || "").trim().slice(0, 80);
+      const text = normalized(option.innerText || option.textContent || "").slice(0, 80);
       const value = option.getAttribute?.("data-value") ?? option.getAttribute?.("value") ?? text;
       const selected = option.getAttribute?.("aria-selected") === "true";
       const disabled = option.getAttribute?.("aria-disabled") === "true";
@@ -151,7 +152,7 @@
     });
     return {options: list, truncated: options.length > 25};
   }
-  function describe(el, cache = new WeakMap(), selectors = true, fields = null) {
+  function describe(el, cache = new WeakMap(), selectors = true, fields = null, consumedListboxes = null) {
     const wants = field => fields === null || fields.has(field);
     const rect = el.getBoundingClientRect();
     const observedName = wants("accessibleName") ? accessibleName(el).slice(0, 180) : undefined;
@@ -168,8 +169,8 @@
     if (wants("name") && el.name) result.name = el.name;
     if (wants("href") && el.href) result.href = el.getAttribute("href");
     if (wants("checked")) {
-      if (typeof el.checked === "boolean") result.checked = el.checked;
-      else if (el.hasAttribute?.("aria-checked")) result.checked = el.getAttribute("aria-checked") === "true";
+      if (el.hasAttribute?.("aria-checked")) result.checked = el.getAttribute("aria-checked") === "true";
+      else if (el.tagName === "INPUT" && (el.type === "checkbox" || el.type === "radio")) result.checked = Boolean(el.checked);
     }
     // Select, combobox/listbox, and datalist options travel with the control (requested via type or options) so agents need no extra inspect turn.
     if (wants("type") || (fields !== null && fields.has("options"))) {
@@ -181,7 +182,7 @@
       } else if (role === "combobox" || role === "listbox") {
         let optionEls = [];
         if (role === "listbox") {
-          optionEls = el.querySelectorAll?.('[role="option"]') || [];
+          if (!consumedListboxes?.has(el)) optionEls = el.querySelectorAll?.('[role="option"]') || [];
         } else {
           const ids = (el.getAttribute?.("aria-controls") || el.getAttribute?.("aria-owns") || "").trim().split(/\s+/).filter(Boolean);
           for (const id of ids) {
@@ -201,7 +202,7 @@
         const listEl = docRoot.getElementById?.(el.getAttribute("list")) || document.getElementById?.(el.getAttribute("list"));
         const optionEls = listEl?.querySelectorAll?.("option") || [];
         if (optionEls.length) {
-          const {options, truncated} = compactOptions(optionEls, false);
+          const {options, truncated} = compactOptions(optionEls, false, true);
           result.options = options;
           if (truncated) result.optionsTruncated = true;
         }
@@ -607,10 +608,30 @@
         for (const el of roots[i].querySelectorAll("*")) if (el.shadowRoot) roots.push(el.shadowRoot);
       }
       const selected = args.includeHidden ? candidates : candidates.filter(visible);
+      const wantsOptions = responseFields === null || responseFields.has("type") || responseFields.has("options");
+      const consumedListboxes = new Set();
+      if (wantsOptions) {
+        for (const el of selected) {
+          if (roleOf(el) === "combobox") {
+            const docRoot = el.getRootNode?.() || document;
+            const ids = (el.getAttribute?.("aria-controls") || el.getAttribute?.("aria-owns") || "").trim().split(/\s+/).filter(Boolean);
+            for (const id of ids) {
+              const controlled = docRoot.getElementById?.(id) || document.getElementById?.(id);
+              if (controlled && (controlled.querySelectorAll?.('[role="option"]')?.length || 0) > 0) {
+                consumedListboxes.add(controlled);
+                break;
+              }
+            }
+          }
+        }
+      }
+      const filteredSelected = consumedListboxes.size
+        ? selected.filter(el => !(consumedListboxes.has(el) && roleOf(el) === "listbox" && !accessibleName(el)))
+        : selected;
       return {url: location.href, title: document.title, readyState: document.readyState,
         text: text.slice(textOffset, textOffset + limit), textLength: text.length, textTruncated: textOffset + limit < text.length,
-        elements: selected.slice(offset, offset + max).map(el => describe(el, cache, args.selectors !== false, responseFields)),
-        elementCount: max > 0 ? selected.length : null, ...(max === 0 ? {elementsComplete: false} : {}), nextOffset: offset + max < selected.length ? offset + max : null,
+        elements: filteredSelected.slice(offset, offset + max).map(el => describe(el, cache, args.selectors !== false, responseFields, consumedListboxes)),
+        elementCount: max > 0 ? filteredSelected.length : null, ...(max === 0 ? {elementsComplete: false} : {}), nextOffset: offset + max < filteredSelected.length ? offset + max : null,
         ...(iframes.length ? {iframes} : {}),
         scroll: position(window), viewport: viewportInfo(), documentId: epoch};
     }
