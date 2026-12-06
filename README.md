@@ -359,3 +359,11 @@ Latest development release: [0.3.1](https://github.com/tedin7/android-browser-br
 
 
 Timed keyboard/pointer input for canvas interfaces (1.0.4): see [fixed page input](docs/GAME_INPUT.md). Synthetic input remains untrusted; native Android limitations are unchanged.
+
+---
+
+## Production Dev-Kits
+
+- [MCP Server Security & Prompt-Injection Auditor](https://tommaso83.gumroad.com/l/mcp-security-auditor) (EUR 79)
+- [arvos-todo Lite: Multi-Agent Task Harness](https://tommaso83.gumroad.com/l/arvos-todo-lite) (EUR 39)
+- Full catalog: https://tedin7.github.io/
