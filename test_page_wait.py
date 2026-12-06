@@ -98,6 +98,13 @@ class SettleTest(unittest.TestCase):
         self.assertTrue(evidence['stable'])
         self.assertTrue(all(op == 'read' and args.get('responseFields') == [] for op, args in seen_args))
 
+    def test_settle_interval_and_repeats_override(self):
+        self.assertEqual(page_wait.SETTLE_INTERVAL, 0.2)
+        evidence, clock = self.run_settle([self.page(4), self.page(4)], repeats=1)
+        self.assertTrue(evidence['stable'])
+        self.assertEqual(evidence['elements'], 4)
+        self.assertAlmostEqual(clock.now, page_wait.SETTLE_INTERVAL)
+
 
 class ClickRecoveryTest(unittest.TestCase):
     HIDDEN = RuntimeError('NOT_VISIBLE: Element does not intersect the rendered viewport')

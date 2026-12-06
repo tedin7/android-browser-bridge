@@ -11,7 +11,7 @@ import time
 from urllib.parse import urljoin
 
 SETTLE_LIMIT = 6.0
-SETTLE_INTERVAL = 0.4
+SETTLE_INTERVAL = 0.2
 SETTLE_REPEATS = 2
 READ_ELEMENTS = 400
 MAX_READ_FAILURES = 8
@@ -44,8 +44,8 @@ def visible_elements(page):
 
 
 def settle(dispatch, values, *, need_ready=False, limit=SETTLE_LIMIT,
-           clock=time.monotonic, sleep=time.sleep):
-    """Poll until the visible-element count is equal for SETTLE_REPEATS further reads.
+           repeats=SETTLE_REPEATS, clock=time.monotonic, sleep=time.sleep):
+    """Poll until the visible-element count is equal for `repeats` further reads.
 
     After a URL change (need_ready) the document must also report readyState complete.
     Returns a small evidence dict; never raises.
@@ -70,7 +70,7 @@ def settle(dispatch, values, *, need_ready=False, limit=SETTLE_LIMIT,
             ready = not need_ready or page.get('readyState') == 'complete'
             same = same + 1 if count == previous else 0
             previous = count
-            if same >= SETTLE_REPEATS and ready and count > 0:
+            if same >= repeats and ready and count > 0:
                 return {'stable': True, 'elements': count, 'waitedMs': int((clock() - start) * 1000)}
         if clock() - start >= limit:
             return {'stable': False, 'elements': count, 'waitedMs': int((clock() - start) * 1000)}
