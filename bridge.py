@@ -352,7 +352,15 @@ class Broker:
                     if not expected or not hmac.compare_digest(expected, data["_credential"]):
                         raise ValueError("Device revoked; pair again")
                 self.devices[device] = now
-                if isinstance(data.get('version'),str): self.device_info[device]={'version':data['version'][:32]}
+                info = dict(self.device_info.get(device, {}))
+                if isinstance(data.get('version'), str):
+                    info['version'] = data['version'][:32]
+                if isinstance(data.get('a11y'), bool):
+                    info['a11y'] = data['a11y']
+                if isinstance(data.get('displayCount'), int) and not isinstance(data.get('displayCount'), bool):
+                    info['displayCount'] = max(0, min(64, data['displayCount']))
+                if info:
+                    self.device_info[device] = info
                 seconds=self.wait_ms(data,20000)
                 self.leases[device]=now+seconds+15
                 was_paired=device in self.credentials
@@ -451,6 +459,18 @@ class Broker:
                 return {"ok": True}
             raise ValueError("Unknown endpoint")
 
+    def healthz_status(self):
+        now = time.time()
+        with self.changed:
+            degraded = [
+                key for key, seen in self.devices.items()
+                if now < self.leases.get(key, seen + 15)
+                and self.device_info.get(key, {}).get('a11y') is False
+            ]
+        if degraded:
+            return 503, {"ok": False, "version": PRODUCT_VERSION, "a11yDegraded": sorted(degraded)}
+        return 200, {"ok": True, "version": PRODUCT_VERSION, "a11yDegraded": []}
+
 
 def make_server(port, token, credentials_file=None, host="127.0.0.1"):
     broker = Broker(credentials_file)
@@ -475,6 +495,9 @@ def make_server(port, token, credentials_file=None, host="127.0.0.1"):
         def do_GET(self):
             if self.path == "/health":
                 return self.reply(200, {"ok": True, "version": PRODUCT_VERSION})
+            if self.path == "/healthz":
+                status, body = broker.healthz_status()
+                return self.reply(status, body)
             fixture_path=urlsplit(self.path).path
             if fixture_path in {'/fixture','/frame'}:
                 file=ROOT/('test_page.html' if fixture_path=='/fixture' else 'test_frame.html')

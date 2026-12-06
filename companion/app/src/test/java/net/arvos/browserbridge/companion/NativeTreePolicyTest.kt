@@ -45,4 +45,14 @@ class NativeTreePolicyTest {
         val root=node(clickable=true); val one=root.add(node()); val two=one.add(node()); val three=two.add(node("seen"));three.add(node("too deep"))
         assertEquals("seen",label(root));three.value=three.value.copy(label="changed");assertEquals("changed",label(root))
     }
+    @Test fun composeInteropContainerTraversesInvisibleWrapperToVisibleLeaf() {
+        val root = node(clickable = true)
+        val interop = Node(NativeTreePolicy.Traits("allowed.app", 1, visible = false, enabled = true, password = false, clickable = false, label = "hidden wrapper", className = "androidx.compose.ui.viewinterop.AndroidViewHolder"))
+        root.children.add(interop); interop.parent = root
+        interop.add(node("Compose Leaf"))
+        val normalHidden = Node(NativeTreePolicy.Traits("allowed.app", 1, visible = false, enabled = true, password = false, clickable = false, label = "hidden", className = "android.widget.FrameLayout"))
+        root.children.add(normalHidden); normalHidden.parent = root
+        normalHidden.add(node("Should Not Appear"))
+        assertEquals("Compose Leaf", label(root))
+    }
 }
