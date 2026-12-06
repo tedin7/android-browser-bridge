@@ -123,9 +123,44 @@ class PolicyTest {
         assertEquals(Policy.Verdict(false, "observation_unavailable"), Policy.verify("click", before, null, null))
     }
     @Test fun foregroundIsTheOnlyNewOperation() {
-        assertEquals(setOf("capabilities", "read", "locate", "inspect", "click", "fill", "back", "scroll", "foreground", "press"), Policy.operations)
+        assertEquals(setOf("capabilities", "read", "locate", "inspect", "click", "fill", "back", "scroll", "foreground", "press", "batch"), Policy.operations)
         assertFalse("foreground" in Policy.writes)
+        assertFalse("batch" in Policy.writes)
+        assertTrue(Policy.batchNeedsApproval(listOf("read", "click")))
+        assertFalse(Policy.batchNeedsApproval(listOf("read", "locate", "inspect")))
         assertTrue(Policy.validPackage("org.mozilla.fenix"))
         assertFalse(Policy.validPackage("org.mozilla.fenix;rm"))
+    }
+    @Test fun transparentMultiWindowHostsOnlyBlockAtSmallInteractiveControls() {
+        val point = Pair(150, 60)
+        val openCanvas = Policy.Window(10, 9, Policy.Box(0, 0, 3392, 2400), type = 1, packageName = "com.oplus.pscanvas", focused = false)
+        assertTrue(Policy.isTransparentOverlayHost(openCanvas))
+        // Unreadable root on OpenCanvas does not block app taps underneath.
+        assertFalse(Policy.blocks(point, null, openCanvas))
+        // Full-screen pass-through wrapper (>80% area) does not block even if interactive.
+        assertFalse(Policy.blocks(point, listOf(Policy.Content(Policy.Box(0, 0, 3392, 2400), true, true, false)), openCanvas))
+        // Small drag handle does not block at app area, but blocks at handle coords.
+        val handle = listOf(Policy.Content(Policy.Box(1600, 0, 1800, 40), true, true, true))
+        assertFalse(Policy.blocks(point, handle, openCanvas))
+        assertTrue(Policy.blocks(Pair(1700, 20), handle, openCanvas))
+        // Split-screen divider / accessibility overlay when unfocused behave the same; focused or real IME/shade still block.
+        val divider = Policy.Window(11, 9, Policy.Box(0, 0, 1000, 2000), type = 5, packageName = "com.android.systemui", focused = false)
+        assertTrue(Policy.isTransparentOverlayHost(divider))
+        assertFalse(Policy.blocks(point, null, divider))
+        val ime = Policy.Window(12, 9, Policy.Box(0, 1200, 1000, 2000), type = 2, packageName = "com.google.android.inputmethod.latin", focused = false)
+        assertFalse(Policy.isTransparentOverlayHost(ime))
+        assertTrue(Policy.blocks(Pair(500, 1500), null, ime))
+        val dialog = Policy.Window(13, 9, Policy.Box(100, 100, 900, 900), type = 1, packageName = "com.android.systemui", focused = true)
+        assertFalse(Policy.isTransparentOverlayHost(dialog))
+        assertTrue(Policy.blocks(Pair(500, 500), null, dialog))
+    }
+    @Test fun scrollSwipePointsComputeSafeDirectionalCoordinates() {
+        val box = Policy.Box(0, 0, 1000, 2000)
+        assertEquals(Pair(Pair(500, 1500), Pair(500, 500)), Policy.scrollSwipePoints(box, "down", 0.5))
+        assertEquals(Pair(Pair(500, 500), Pair(500, 1500)), Policy.scrollSwipePoints(box, "up", 0.5))
+        assertEquals(Pair(Pair(750, 1000), Pair(250, 1000)), Policy.scrollSwipePoints(box, "right", 0.5))
+        assertEquals(Pair(Pair(250, 1000), Pair(750, 1000)), Policy.scrollSwipePoints(box, "left", 0.5))
+        assertNull(Policy.scrollSwipePoints(Policy.Box(0, 0, 0, 100), "down", 0.5))
+        assertNull(Policy.scrollSwipePoints(box, "diagonal", 0.5))
     }
 }
