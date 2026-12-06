@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """MCP stdio adapter. No third-party dependencies; stdout is JSON-RPC only."""
+import inspect
 import json
 import os
 import sys
@@ -170,7 +171,14 @@ def execute_browser_command(url, token, device, operation, arguments):
                     if op == 'click' and recovery is not None:
                         result = page_wait.annotate(result, autoRecovery=recovery)
                 else:
-                    evidence = page_wait.settle(dispatch, values, need_ready=op in NAVIGATION_OPERATIONS or (recovery or {}).get('recovery') == 'followed_href')
+                    settle_repeats = 1 if op in NAVIGATION_OPERATIONS and values.get('waitUntil') == 'complete' else page_wait.SETTLE_REPEATS
+                    settle_kwargs = {'need_ready': op in NAVIGATION_OPERATIONS or (recovery or {}).get('recovery') == 'followed_href'}
+                    if settle_repeats != page_wait.SETTLE_REPEATS and any(
+                        p.name == 'repeats' or p.kind is inspect.Parameter.VAR_KEYWORD
+                        for p in inspect.signature(page_wait.settle).parameters.values()
+                    ):
+                        settle_kwargs['repeats'] = settle_repeats
+                    evidence = page_wait.settle(dispatch, values, **settle_kwargs)
                     result = page_wait.annotate(result, **({'pageSettle': evidence} if op != 'click' or recovery is None else {'pageSettle': evidence, 'autoRecovery': recovery}))
             if op == 'inspect' and values.get('layout') is True and (not isinstance(result, dict) or not isinstance(result.get('layout'), dict)):
                 raise RuntimeError('UNSUPPORTED_OPERATION: Computed layout details require extension 0.3.1; update Firefox Browser Bridge, or use basic inspect geometry without claiming a CSS audit.')

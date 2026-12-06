@@ -2,11 +2,16 @@
 import base64
 import binascii
 import re
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 _SPACE_RE = re.compile(r"[ \t]{2,}")
 _NEWLINE_RE = re.compile(r"\n{3,}")
 _WS_RE = re.compile(r"\s+")
+_CHECKABLE_ROLES = frozenset({"checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"})
+_TRACKING_QUERY_PARAMS = frozenset({
+    "utm_source", "utm_medium", "utm_campaign", "utm_term", "utm_content",
+    "fbclid", "gclid", "mc_cid", "mc_eid", "hsCtaTracking", "session_token",
+})
 
 MODES = frozenset({"compact", "full", "fields"})
 PROTECTED = frozenset({
@@ -74,6 +79,20 @@ def prepare_arguments(operation, arguments, mode):
     return values
 
 
+def _strip_tracking_params(href):
+    try:
+        parts = urlsplit(href)
+    except ValueError:
+        return href
+    if not parts.query:
+        return href
+    params = parse_qsl(parts.query, keep_blank_values=True)
+    kept = [(k, v) for k, v in params if k not in _TRACKING_QUERY_PARAMS]
+    if len(kept) == len(params):
+        return href
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(kept, doseq=True), parts.fragment))
+
+
 def _compact_element(element, arguments):
     if not isinstance(element, dict):
         return element
@@ -86,6 +105,8 @@ def _compact_element(element, arguments):
             result.pop(field)
     if result.get("tapFallback") is False:
         result.pop("tapFallback", None)
+    if result.get("checked") is False and result.get("role") not in _CHECKABLE_ROLES:
+        result.pop("checked", None)
     if isinstance(result.get("accessibleName"), str):
         result["accessibleName"] = _WS_RE.sub(" ", result["accessibleName"]).strip()
     if result.get("accessibleName") == result.get("text"):
@@ -94,6 +115,12 @@ def _compact_element(element, arguments):
         result.pop("name", None)
     if result.get("tag") == "select" and result.get("type") == "select-one":
         result.pop("type", None)
+    if result.get("role") == "textbox" and result.get("type") == "text":
+        result.pop("type", None)
+    if result.get("tag") is not None and result.get("tag") == result.get("role"):
+        result.pop("tag", None)
+    if isinstance(result.get("href"), str) and "?" in result["href"]:
+        result["href"] = _strip_tracking_params(result["href"])
     for field in ("name", "href", "type", "text", "accessibleName", "value"):
         if result.get(field) == "":
             result.pop(field, None)

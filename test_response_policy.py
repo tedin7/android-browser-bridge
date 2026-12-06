@@ -231,5 +231,42 @@ class ResponsePolicyTests(unittest.TestCase):
             self.assertEqual(dispatch.call_count, 1)
             self.assertEqual(dispatch.call_args.args[3], 'batch')
 
+    def test_mcp_open_wait_until_complete_uses_single_settle_repeat(self):
+        import mcp_server
+        with patch('mcp_server.execute_navigation', return_value={'tabId': 1, 'readyState': 'complete'}), \
+             patch('mcp_server.page_wait.settle', return_value={'stable': True, 'elements': 3, 'waitedMs': 200}) as settle_mock:
+            res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev1', 'open', {'url': 'https://fixture.example/', 'waitUntil': 'complete'})
+            self.assertTrue(res['pageSettle']['stable'])
+            settle_mock.assert_called_once()
+            self.assertEqual(settle_mock.call_args.kwargs['repeats'], 1)
+            self.assertTrue(settle_mock.call_args.kwargs['need_ready'])
+
+    def test_compact_strips_tracking_params_and_redundant_element_defaults(self):
+        raw = {
+            **fixture(),
+            'url': 'https://fixture.example/page?utm_source=keep_on_page_url',
+            'elements': [
+                {'ref': 'e1', 'tag': 'button', 'role': 'button', 'accessibleName': 'Go', 'checked': False},
+                {'ref': 'e2', 'tag': 'input', 'role': 'textbox', 'type': 'text', 'accessibleName': 'Search', 'checked': False},
+                {'ref': 'e3', 'tag': 'input', 'role': 'checkbox', 'type': 'checkbox', 'accessibleName': 'Agree', 'checked': False},
+                {'ref': 'e4', 'tag': 'a', 'role': 'link', 'accessibleName': 'Docs',
+                 'href': 'https://fixture.example/docs?utm_source=nav&utm_medium=top&query=complete&hsCtaTracking=abc'},
+                {'ref': 'e5', 'tag': 'a', 'role': 'link', 'accessibleName': 'Ad',
+                 'href': 'https://fixture.example/ad?fbclid=xyz&gclid=123'},
+            ],
+        }
+        compact = project_response('read', raw, 'compact')
+        self.assertEqual(compact['url'], raw['url'])
+        e1, e2, e3, e4, e5 = compact['elements']
+        self.assertNotIn('tag', e1)
+        self.assertNotIn('checked', e1)
+        self.assertEqual(e2['tag'], 'input')
+        self.assertNotIn('type', e2)
+        self.assertNotIn('checked', e2)
+        self.assertFalse(e3['checked'])
+        self.assertEqual(e4['href'], 'https://fixture.example/docs?query=complete')
+        self.assertEqual(e5['href'], 'https://fixture.example/ad')
+        self.assertEqual(project_response('read', raw, 'full')['elements'][3]['href'], raw['elements'][3]['href'])
+
 
 if __name__=='__main__': unittest.main()
