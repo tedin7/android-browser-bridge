@@ -156,7 +156,7 @@ async function expire(ms){await tick();const timer=[...timers.values()].find(t=>
 })().catch(error=>{console.error(error);process.exitCode=1;});
 `;
 
-async function extensionOptimizationChecks(){await runRegression(EXTENSION_OPT);}
+async function extensionOptimizationChecks(){await runRegression(EXTENSION_OPT);await runRegression(WAVE4_CHECKS);}
 const EXTENSION_OPT=String.raw`
 const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
 const created=[],updated=[],focused=[],messages=[];
@@ -212,5 +212,60 @@ vm.runInContext(fs.readFileSync('extension/background.js','utf8').replace(/loop\
   const caps=await ctx.execute({op:'capabilities'});
   assert.equal(caps.waitForSettle,true);assert.equal(caps.autoActivate,true);assert.equal(caps.matchAboutBlank,true);
   console.log('PASS: open autoActivate, batch waitForSettle inheritance, read frames discovery and capabilities.');
+})().catch(e=>{console.error(e);process.exitCode=1;});
+`;
+const WAVE4_CHECKS=String.raw`
+const vm=require('node:vm'),fs=require('node:fs'),assert=require('node:assert/strict');
+const updated=[],messages=[],optionsSeen=[];
+let onTargetListener=null,onRemovedListener=null;
+const tab={id:11,windowId:5,url:'https://example.org',active:true,status:'complete'};
+const browser={
+  tabs:{
+    get:async id=>({...tab,id}),
+    query:async()=>[tab],
+    update:async(id,args)=>{updated.push({id,args});return {...tab,id,...args};},
+    sendMessage:async(id,msg,opts)=>{
+      messages.push(msg);optionsSeen.push(opts);
+      if(msg.op==='page_batch')return {result:{results:msg.args.steps.map(s=>({op:s.op,result:{ok:true}})),completed:msg.args.steps.length}};
+      if(msg.op==='click'){
+        if(onTargetListener)onTargetListener({sourceTabId:11,tabId:99});
+        return {result:{ok:true,ref:'e1'}};
+      }
+      if(msg.op==='read')return {result:{url:tab.url,title:'Main',readyState:'complete',text:'hi',elements:[],iframes:[{childFrameId:77,src:'https://a.example',title:'Exact Frame'},{childFrameId:88,src:'https://a.example',title:'Second Frame'}],scroll:{x:0,y:0,maxX:0,maxY:0},viewport:{width:800,height:600}}};
+      return {result:{ok:true}};
+    },
+    executeScript:async()=>{},
+    onUpdated:{addListener(){},removeListener(){}},
+    onRemoved:{addListener(fn){onRemovedListener=fn;},removeListener(){}}
+  },
+  webNavigation:{
+    getAllFrames:async()=>[{frameId:0,parentFrameId:-1,url:tab.url},{frameId:88,parentFrameId:0,url:'https://a.example'},{frameId:77,parentFrameId:0,url:'https://a.example'}],
+    onCreatedNavigationTarget:{addListener(fn){onTargetListener=fn;},removeListener(fn){if(onTargetListener===fn)onTargetListener=null;}}
+  },
+  storage:{onChanged:{addListener(){}}},
+  runtime:{getManifest:()=>({version:'1.0.4'}),onMessage:{addListener(){}},onInstalled:{addListener(){}}},
+  browserAction:{onClicked:{addListener(){}}}
+};
+const ctx=vm.createContext({URL,AbortController,setTimeout,clearTimeout,performance,browser});
+vm.runInContext(fs.readFileSync('extension/operations.generated.js','utf8'),ctx);
+vm.runInContext(fs.readFileSync('extension/background.js','utf8').replace(/loop\(\);\s*$/,''),ctx);
+(async()=>{
+  const caps=await ctx.execute({op:'capabilities'});
+  assert.equal(caps.closedShadowRoots,true);
+  const batched=await ctx.execute({op:'batch',args:{tabId:11,steps:[{op:'fill',args:{selector:'#a',value:'1'}},{op:'click',args:{selector:'#b'}}]}});
+  assert.equal(batched.completed,2);
+  assert.equal(messages[0].op,'page_batch');
+  assert.equal(messages[0].args.steps.length,2);
+  const clicked=await ctx.execute({op:'click',args:{tabId:11,selector:'#popup'}});
+  assert.equal(clicked.tabSwitched.from,11);assert.equal(clicked.tabSwitched.to,99);
+  assert(updated.some(u=>u.id===99&&u.args.active===true));
+  onRemovedListener(99);
+  assert(updated.some(u=>u.id===11&&u.args.active===true));
+  const readRes=await ctx.execute({op:'read',args:{tabId:11}});
+  assert.equal(readRes.frames[0].frameId,88);assert.equal(readRes.frames[0].title,'Second Frame');
+  assert.equal(readRes.frames[1].frameId,77);assert.equal(readRes.frames[1].title,'Exact Frame');
+  await ctx.sendPage(11,'click',{selector:'#x',frameId:3,frameDocumentId:'doc-123'});
+  assert.equal(optionsSeen.at(-1).frameId,3);assert.equal(optionsSeen.at(-1).documentId,'doc-123');
+  console.log('PASS: Wave 4 closedShadowRoots, page_batch coalescing, popup autoActivate, childFrameId correlation, documentId guard.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 `;
