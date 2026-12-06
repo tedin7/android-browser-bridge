@@ -31,7 +31,7 @@ import java.util.concurrent.locks.ReentrantLock
 
 class BridgeAccessibilityService : AccessibilityService() {
     companion object {
-        const val VERSION = "0.2.5-experimental"
+        const val VERSION = "0.2.6-experimental"
         /** True while Android has this service bound in this process; the most direct evidence it is enabled. */
         val connected = AtomicBoolean(false)
     }
