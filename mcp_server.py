@@ -178,7 +178,12 @@ def execute_browser_command(url, token, device, operation, arguments):
                         for p in inspect.signature(page_wait.settle).parameters.values()
                     ):
                         settle_kwargs['repeats'] = settle_repeats
-                    evidence = page_wait.settle(dispatch, values, **settle_kwargs)
+                    settle_values = (
+                        {**values, 'tabId': result['id']}
+                        if op == 'open' and isinstance(result, dict) and isinstance(result.get('id'), int) and not isinstance(result.get('id'), bool) and values.get('tabId') is None
+                        else values
+                    )
+                    evidence = page_wait.settle(dispatch, settle_values, **settle_kwargs)
                     result = page_wait.annotate(result, **({'pageSettle': evidence} if op != 'click' or recovery is None else {'pageSettle': evidence, 'autoRecovery': recovery}))
             if op == 'inspect' and values.get('layout') is True and (not isinstance(result, dict) or not isinstance(result.get('layout'), dict)):
                 raise RuntimeError('UNSUPPORTED_OPERATION: Computed layout details require extension 0.3.1; update Firefox Browser Bridge, or use basic inspect geometry without claiming a CSS audit.')
