@@ -290,13 +290,12 @@ def execute_browser_command(url, token, device, operation, arguments):
                     if op == 'click' and recovery is not None:
                         result = page_wait.annotate(result, autoRecovery=recovery)
                 else:
-                    settle_repeats = 1 if op in NAVIGATION_OPERATIONS and send_values.get('waitUntil') == 'complete' else page_wait.SETTLE_REPEATS
                     settle_kwargs = {'need_ready': op in NAVIGATION_OPERATIONS or (recovery or {}).get('recovery') == 'followed_href'}
-                    if settle_repeats != page_wait.SETTLE_REPEATS and any(
+                    if op in NAVIGATION_OPERATIONS and send_values.get('waitUntil') == 'complete' and any(
                         p.name == 'repeats' or p.kind is inspect.Parameter.VAR_KEYWORD
                         for p in inspect.signature(page_wait.settle).parameters.values()
                     ):
-                        settle_kwargs['repeats'] = settle_repeats
+                        settle_kwargs['repeats'] = 1
                     settle_values = (
                         {**send_values, 'tabId': result['id']}
                         if op == 'open' and isinstance(result, dict) and isinstance(result.get('id'), int) and not isinstance(result.get('id'), bool) and send_values.get('tabId') is None

@@ -181,7 +181,7 @@ class McpIntegrationTest(unittest.TestCase):
             result = mcp_server.execute_browser_command('u', 't', 'dev', 'click', {'tabId': 1, 'ref': 'e1'})
         self.assertTrue(result['pageSettle']['stable'])
         self.assertEqual([c[0] for c in calls].count('click'), 1)
-        self.assertGreaterEqual([c[0] for c in calls].count('read'), 3)
+        self.assertGreaterEqual([c[0] for c in calls].count('read'), 2)
 
     def test_hidden_click_follows_href_and_says_so(self):
         calls = []

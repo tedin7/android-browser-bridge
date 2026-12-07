@@ -51,7 +51,7 @@ class BridgeTests(unittest.TestCase):
     def test_mcp_discovery(self):
         initialized = handle({"method": "initialize", "params": {"protocolVersion": "2025-03-26"}})
         self.assertEqual(initialized["protocolVersion"], "2025-03-26")
-        self.assertEqual(len(handle({"method": "tools/list"})["tools"]), 11)
+        self.assertEqual(len(handle({"method": "tools/list"})["tools"]), 12)
 
     def test_pair_once_and_revoke(self):
         code = self.broker.handle("/api/enroll", {"device": "tablet"})["code"]
