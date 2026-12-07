@@ -12,8 +12,14 @@ class SchemaPolicyTests(unittest.TestCase):
         self.assertTrue(compact['args']['additionalProperties'])
         self.assertNotIn('leaseGeneration',compact['args']['properties'])
         self.assertIn('leaseGeneration',full['args']['properties'])
-        for fast_flag in ('waitForSettle', 'autoActivate', 'direction'):
+        for fast_flag in ('waitForSettle', 'autoActivate', 'direction', 'autoScroll'):
             self.assertIn(fast_flag, compact['args']['properties'])
+        macro = next(t for t in projected if t['name'] == 'browser_macro')
+        self.assertEqual(macro['inputSchema']['required'], ['device', 'macro'])
+        self.assertEqual(
+            macro['inputSchema']['properties']['macro']['enum'],
+            ['open_and_read', 'navigate_and_read', 'click_and_confirm_modal', 'click_and_wait', 'choose_option', 'fill_form', 'act_and_observe', 'read_tabs'],
+        )
         self.assertEqual(project_tools(TOOLS,full=True),TOOLS)
 
 
@@ -39,7 +45,7 @@ class TokenEconomyTests(unittest.TestCase):
             fields = tool['inputSchema'].get('properties', {}).get('resultFields')
             if fields:
                 self.assertNotIn('enum', fields['items'])
-        self.assertLess(len(json.dumps(compact)), 8500)  # 8000 + browser_goal (T-6510)
+        self.assertLess(len(json.dumps(compact)), 9500)  # 8500 + browser_macro
         command = next(tool for tool in compact if tool["name"] == "browser_command")
         self.assertIn("Aim for two calls per task", command["description"])
         full = project_tools(TOOLS, full=True)

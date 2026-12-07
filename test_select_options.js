@@ -79,5 +79,45 @@ const run=(op,args)=>handler({type:'browser-bridge.command',engineVersion:contex
  assert(!out.error);assert.equal(out.result.elements[0].accessibleName,'Cross-Root Label');
  out=await run('locate',{selector:'#sh >>> button',selectors:false,responseFields:['accessibleName']});
  assert(!out.error);assert.equal(out.result.elements[0].accessibleName,'Closed Shadow Btn');
+ // Lane B: ARIA check, ARIA listbox/haspopup select (case-insensitive), and auto-scrollIntoView
+ let scrolled=0,lastMouseEvt=0;
+ const mkAria=(id,role,checked,baseY=20)=>{
+  const attrs={role,'aria-checked':String(checked)};
+  return {tagName:'DIV',nodeType:1,isConnected:true,id,parentElement:null,getRootNode:()=>document,getAttribute:a=>a in attrs?attrs[a]:null,setAttribute:(a,v)=>{attrs[a]=String(v);},hasAttribute:a=>a in attrs,matches:()=>false,focus(){},click(){attrs['aria-checked']=attrs['aria-checked']==='true'?'false':'true';},dispatchEvent(){lastMouseEvt++;return true;},scrollIntoView(){scrolled++;},getBoundingClientRect:()=>({x:1,y:baseY,left:1,top:baseY,right:31,bottom:baseY+20,width:30,height:20}),innerText:id,querySelectorAll:()=>[]};
+ };
+ const ariaChk2=mkAria('chk2','checkbox',false);
+ const ariaSw2=mkAria('sw2','switch',false);
+ const ariaRadio2=mkAria('rad2','menuitemradio',false);
+ const lbOpt1={tagName:'DIV',nodeType:1,isConnected:true,parentElement:null,getRootNode:()=>document,getAttribute:a=>a==='role'?'option':a==='data-value'?'opt-a':null,hasAttribute:a=>a==='role',matches:()=>false,focus(){},click(){},dispatchEvent(){return true;},getBoundingClientRect:()=>({x:1,y:30,left:1,top:30,right:31,bottom:50,width:30,height:20}),innerText:'Alpha Option',querySelectorAll:()=>[]};
+ const lbEl2={tagName:'DIV',nodeType:1,isConnected:true,id:'lb2',parentElement:null,getRootNode:()=>document,getAttribute:a=>a==='role'?'listbox':null,hasAttribute:a=>a==='role',matches:()=>false,focus(){},click(){},dispatchEvent(){return true;},getBoundingClientRect:()=>({x:1,y:20,left:1,top:20,right:31,bottom:60,width:30,height:40}),innerText:'',querySelectorAll:s=>s==='[role="option"]'?[lbOpt1]:[]};
+ const hasPopupEl={tagName:'BUTTON',nodeType:1,isConnected:true,id:'hp1',parentElement:null,getRootNode:()=>document,getAttribute:a=>a==='aria-haspopup'?'listbox':a==='aria-expanded'?'true':null,hasAttribute:a=>a==='aria-haspopup'||a==='aria-expanded',matches:()=>false,focus(){},click(){},dispatchEvent(){return true;},getBoundingClientRect:()=>({x:1,y:20,left:1,top:20,right:31,bottom:40,width:30,height:20}),innerText:'Pick',querySelectorAll:s=>s==='[role="option"]'?[lbOpt1]:[]};
+ const offscreenChk=mkAria('offchk','checkbox',false,1200);
+ offscreenChk.getBoundingClientRect=()=>({x:1,y:scrolled?100:1200,left:1,top:scrolled?100:1200,right:31,bottom:(scrolled?100:1200)+20,width:30,height:20});
+ const prevQSA2=document.querySelectorAll;
+ document.querySelectorAll=s=>{
+  if(s==='#chk2')return [ariaChk2];
+  if(s==='#sw2')return [ariaSw2];
+  if(s==='#rad2')return [ariaRadio2];
+  if(s==='#lb2')return [lbEl2];
+  if(s==='#hp1')return [hasPopupEl];
+  if(s==='#offchk')return [offscreenChk];
+  return prevQSA2(s);
+ };
+ context.MouseEvent=function(type,init){this.type=type;Object.assign(this,init||{});};
+ context.Event=function(type,init){this.type=type;Object.assign(this,init||{});};
+ out=await run('check',{selector:'#chk2',checked:true});
+ assert(!out.error,JSON.stringify(out.error));assert.equal(out.result.checked,true);
+ out=await run('check',{selector:'#sw2',checked:true});
+ assert(!out.error);assert.equal(out.result.checked,true);
+ out=await run('check',{selector:'#rad2',checked:false});
+ assert.equal(out.error.code,'INVALID_ARGUMENT');
+ out=await run('check',{selector:'#btn',checked:true});
+ assert.equal(out.error.code,'INVALID_TARGET');
+ out=await run('select',{selector:'#lb2',value:'alpha option'});
+ assert(!out.error,JSON.stringify(out.error));assert.equal(out.result.values[0],'alpha option');
+ out=await run('select',{selector:'#hp1',value:'opt-a'});
+ assert(!out.error,JSON.stringify(out.error));assert.equal(out.result.values[0],'opt-a');
+ out=await run('check',{selector:'#offchk',checked:true});
+ assert(!out.error,JSON.stringify(out.error));assert.equal(out.result.checked,true);assert(scrolled>0);
  console.log('select options ok');
 })().catch(error=>{console.error(error);process.exit(1);});

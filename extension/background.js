@@ -347,14 +347,21 @@ async function execute(command, current) {
     if (!Array.isArray(args.steps) || args.steps.length < 1 || args.steps.length > 25 || args.steps.some(step => step.op === "batch")) throw Error("batch requires 1–25 non-nested steps");
     const results = [];
     const inheritedSettle = args.waitForSettle !== undefined ? {waitForSettle: args.waitForSettle} : {};
-    const stepArgsFor = step => ({...(args.tabId == null ? {} : {tabId: args.tabId}), ...(args.workflowId == null ? {} : {workflowId: args.workflowId, leaseGeneration: args.leaseGeneration}), ...(SETTLE_OPS.has(step.op) ? inheritedSettle : {}), ...step.args});
+    const NAV_OPS = new Set(["navigate", "open", "reload"]);
+    const stepArgsFor = (step, stepIndex) => {
+      const base = {...(args.tabId == null ? {} : {tabId: args.tabId}), ...(args.workflowId == null ? {} : {workflowId: args.workflowId, leaseGeneration: args.leaseGeneration}), ...(SETTLE_OPS.has(step.op) ? inheritedSettle : {}), ...step.args};
+      if (NAV_OPS.has(step.op) && stepIndex < args.steps.length - 1 && base.waitUntil === undefined && base.waitForSettle === undefined) {
+        base.waitUntil = "complete";
+      }
+      return base;
+    };
     for (let index = 0; index < args.steps.length;) {
-      const first = args.steps[index], firstArgs = stepArgsFor(first);
+      const first = args.steps[index], firstArgs = stepArgsFor(first, index);
       const runTabId = firstArgs.tabId, runFrameId = firstArgs.frameId ?? 0, runDocId = firstArgs.frameDocumentId;
       let end = index + 1;
       if (COALESCE_PAGE_OPS.has(first.op) && runTabId != null) {
         while (end < args.steps.length) {
-          const next = args.steps[end], nextArgs = stepArgsFor(next);
+          const next = args.steps[end], nextArgs = stepArgsFor(next, end);
           if (!COALESCE_PAGE_OPS.has(next.op) || nextArgs.tabId !== runTabId || (nextArgs.frameId ?? 0) !== runFrameId || nextArgs.frameDocumentId !== runDocId) break;
           end++;
         }
@@ -367,7 +374,7 @@ async function execute(command, current) {
           checkURL(tab.url);
           const coalescedSteps = [];
           for (let j = index; j < end; j++) {
-            const s = args.steps[j], sArgs = stepArgsFor(s);
+            const s = args.steps[j], sArgs = stepArgsFor(s, j);
             globalThis.BrowserBridgeOperations.validateArguments(s.op, sArgs);
             checkLease(s.op, tab.id, sArgs, current);
             coalescedSteps.push({op: s.op, args: sArgs});
@@ -389,7 +396,7 @@ async function execute(command, current) {
       }
       for (; index < end; index++) {
         const step = args.steps[index];
-        try { results.push({op: step.op, result: await execute({op: step.op, args: stepArgsFor(step)}, current)}); }
+        try { results.push({op: step.op, result: await execute({op: step.op, args: stepArgsFor(step, index)}, current)}); }
         catch (error) { return {results, completed: results.length, error: {index, code: error.code || "ACTION_ERROR", message: error.message}}; }
       }
     }

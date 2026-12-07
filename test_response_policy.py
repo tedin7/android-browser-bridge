@@ -286,5 +286,54 @@ class ResponsePolicyTests(unittest.TestCase):
         for key in ('tabSwitched', 'optionsLazy', 'occluded', 'uncertainTree', 'protected', 'elementsDelta', 'mode', 'baseSnapshotId', 'pageSettle'):
             self.assertEqual(projected[key], raw[key])
 
+    def test_payload_distillation_drops_redundant_labels_tagname_empty_attrs_and_settle_dups(self):
+        raw = {
+            **fixture(),
+            'readyState': 'complete',
+            'pageSettle': {'stable': True, 'waitedMs': 30, 'mutations': 0, 'readyState': 'complete'},
+            'elements': [
+                {
+                    'ref': 'e1',
+                    'tag': 'button',
+                    'tagName': 'BUTTON',
+                    'role': 'button',
+                    'accessibleName': 'Submit   Order',
+                    'name': '  Submit Order ',
+                    'placeholder': '',
+                    'title': '',
+                },
+                {
+                    'ref': 'e2',
+                    'tag': 'input',
+                    'tagName': 'INPUT',
+                    'role': 'textbox',
+                    'accessibleName': 'Email',
+                    'name': 'user_email',
+                    'placeholder': 'you@example.com',
+                    'title': 'Email address',
+                },
+            ],
+        }
+        original = copy.deepcopy(raw)
+        compact = project_response('read', raw, 'compact')
+        self.assertEqual(raw, original)
+        self.assertEqual(compact['pageSettle'], {'stable': True, 'waitedMs': 30})
+
+        e1, e2 = compact['elements']
+        self.assertEqual(e1['name'], 'Submit Order')
+        self.assertNotIn('accessibleName', e1)
+        self.assertNotIn('tagName', e1)
+        self.assertNotIn('placeholder', e1)
+        self.assertNotIn('title', e1)
+
+        self.assertEqual(e2['name'], 'user_email')
+        self.assertNotIn('tagName', e2)
+        self.assertEqual(e2['placeholder'], 'you@example.com')
+        self.assertEqual(e2['title'], 'Email address')
+
+        raw_bytes = len(json.dumps(raw, separators=(',', ':')))
+        compact_bytes = len(json.dumps(compact, separators=(',', ':')))
+        self.assertLess(compact_bytes, raw_bytes)
+
 
 if __name__=='__main__': unittest.main()

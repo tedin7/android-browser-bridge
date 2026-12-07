@@ -14,7 +14,19 @@ import uuid
 
 MAX_TURNS_BETWEEN_RESYNC = 5
 CHURN_THRESHOLD = 0.35
-MIN_ELEMENTS_FOR_DELTA = 4
+MIN_ELEMENTS_FOR_DELTA = 2
+
+
+def _compact_changed_element(base_el, curr_el):
+    """Return a sparse ref-keyed patch when a changed element shares unchanged keys."""
+    if len(curr_el) > 3 and not (set(base_el) - set(curr_el)):
+        patch = {"ref": curr_el["ref"]}
+        for k, v in curr_el.items():
+            if k != "ref" and (k not in base_el or base_el[k] != v):
+                patch[k] = v
+        if len(patch) < len(curr_el):
+            return patch
+    return curr_el
 
 
 def _encoded(value):
@@ -109,7 +121,11 @@ class ObservationCache:
                         curr_by_ref = {e["ref"]: e for e in curr_elements}
                         if len(base_by_ref) == len(base_elements) and len(curr_by_ref) == len(curr_elements):
                             added = [e for e in curr_elements if e["ref"] not in base_by_ref]
-                            changed_els = [e for e in curr_elements if e["ref"] in base_by_ref and base_by_ref[e["ref"]] != e]
+                            changed_els = [
+                                _compact_changed_element(base_by_ref[e["ref"]], e)
+                                for e in curr_elements
+                                if e["ref"] in base_by_ref and base_by_ref[e["ref"]] != e
+                            ]
                             removed_refs = [e["ref"] for e in base_elements if e["ref"] not in curr_by_ref]
                             churn = (len(added) + len(changed_els) + len(removed_refs)) / max(len(curr_by_ref), 1)
                             if churn > CHURN_THRESHOLD:

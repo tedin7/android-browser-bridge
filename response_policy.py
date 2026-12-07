@@ -115,6 +115,21 @@ def _compact_element(element, arguments):
         result.pop("text", None)
     if result.get("name") == element.get("text"):
         result.pop("name", None)
+    if (
+        isinstance(result.get("name"), str)
+        and isinstance(result.get("accessibleName"), str)
+        and _WS_RE.sub(" ", result["name"]).strip() == result["accessibleName"]
+    ):
+        result["name"] = result["accessibleName"]
+        result.pop("accessibleName", None)
+    tag_name = result.get("tagName")
+    if isinstance(tag_name, str):
+        tag_name_lower = tag_name.lower()
+        if (
+            (isinstance(result.get("tag"), str) and tag_name_lower == result["tag"].lower())
+            or (isinstance(result.get("role"), str) and tag_name_lower == result["role"].lower())
+        ):
+            result.pop("tagName", None)
     if result.get("tag") == "select" and result.get("type") == "select-one":
         result.pop("type", None)
     if result.get("role") == "textbox" and result.get("type") == "text":
@@ -123,7 +138,7 @@ def _compact_element(element, arguments):
         result.pop("tag", None)
     if isinstance(result.get("href"), str) and "?" in result["href"]:
         result["href"] = _strip_tracking_params(result["href"])
-    for field in ("name", "href", "type", "text", "accessibleName", "value"):
+    for field in ("name", "href", "type", "text", "accessibleName", "value", "placeholder", "title"):
         if result.get(field) == "":
             result.pop(field, None)
     for field in ("name", "href"):
@@ -231,6 +246,13 @@ def project_response(operation, result, mode, fields=None, arguments=None):
     if isinstance(result.get("viewport"), dict):
         # Width/height/visibility answer "is the page suspended?"; zoom internals cost every turn.
         projected["viewport"] = {key: result["viewport"][key] for key in ("width", "height", "visibility") if key in result["viewport"]}
+    if isinstance(projected.get("pageSettle"), dict):
+        page_settle = dict(projected["pageSettle"])
+        if page_settle.get("mutations") == 0:
+            page_settle.pop("mutations", None)
+        if "readyState" in page_settle and page_settle["readyState"] == projected.get("readyState"):
+            page_settle.pop("readyState", None)
+        projected["pageSettle"] = page_settle
     if operation == "read":
         if isinstance(projected.get("text"), str):
             projected["text"] = _NEWLINE_RE.sub("\n\n", _SPACE_RE.sub(" ", projected["text"]))

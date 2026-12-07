@@ -144,6 +144,27 @@ class ObservationCacheTests(unittest.TestCase):
         self.assertEqual(res_doc["mode"], "full")
         self.assertEqual(res_doc["reason"], "document_changed")
 
+    def test_sparse_changed_element_patch_and_small_form_delta(self):
+        import json
+        base_obs = {
+            "documentId": "doc-small",
+            "url": "https://fixture.example/form",
+            "elements": self._make_many_elements(3),
+        }
+        first = self.observe(base_obs)
+        full_bytes = len(json.dumps(first["data"], sort_keys=True, separators=(",", ":")))
+
+        updated = copy.deepcopy(base_obs)
+        updated["elements"][1]["enabled"] = False
+        delta = self.observe(updated, since_snapshot=first["snapshotId"])
+        self.assertEqual(delta["mode"], "delta")
+        self.assertNotIn("elements", delta["changed"])
+        changed_list = delta["changed"]["elementsDelta"]["changed"]
+        self.assertEqual(changed_list, [{"ref": "e1", "enabled": False}])
+
+        delta_bytes = len(json.dumps(delta, sort_keys=True, separators=(",", ":")))
+        self.assertLess(delta_bytes, full_bytes)
+
 
 if __name__ == "__main__":
     unittest.main()

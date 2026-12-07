@@ -266,6 +266,12 @@ vm.runInContext(fs.readFileSync('extension/background.js','utf8').replace(/loop\
   assert.equal(readRes.frames[1].frameId,77);assert.equal(readRes.frames[1].title,'Exact Frame');
   await ctx.sendPage(11,'click',{selector:'#x',frameId:3,frameDocumentId:'doc-123'});
   assert.equal(optionsSeen.at(-1).frameId,3);assert.equal(optionsSeen.at(-1).documentId,'doc-123');
+  let navSeen=0;
+  browser.tabs.onUpdated={addListener(fn){setTimeout(()=>fn(11,{status:'complete'},{...tab,url:'https://example.org/next'}),5);},removeListener(){}};
+  browser.webNavigation.onCommitted={addListener(){},removeListener(){}};
+  browser.tabs.update=async(id,u)=>{if(u.url)navSeen++;updated.push({id,args:u});return {...tab,id,...u};};
+  const navBatch=await ctx.execute({op:'batch',args:{tabId:11,steps:[{op:'navigate',args:{url:'https://example.org/next'}},{op:'read',args:{}}]}});
+  assert.equal(navBatch.completed,2);assert.equal(navSeen,1);
   console.log('PASS: Wave 4 closedShadowRoots, page_batch coalescing, popup autoActivate, childFrameId correlation, documentId guard.');
 })().catch(e=>{console.error(e);process.exitCode=1;});
 `;
