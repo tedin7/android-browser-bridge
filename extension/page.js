@@ -8,10 +8,10 @@
   let nextRef = 0;
   const identities = new WeakMap(), references = new Map();
   const pageOps = new Set(["read", "inspect", "locate", "click", "double_click", "hover", "focus", "fill", "type", "clear", "select", "check", "press", "scroll", "wait", "click_point", "drag", "webmcp_discover", "webmcp_invoke", "page_batch"]);
-  const NON_SHADOW_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "PATH", "IMG", "BR", "HR", "META", "LINK"]);
+  const NON_SHADOW_TAGS = new Set(["SCRIPT", "STYLE", "NOSCRIPT", "TEMPLATE", "SVG", "PATH", "IMG", "BR", "HR", "META", "LINK", "A", "INPUT", "BUTTON", "OPTION", "TEXTAREA", "SELECT", "LABEL"]);
   const SENSITIVE_AUTOCOMPLETE = /(?:^|\s)(?:cc-number|cc-csc|cc-exp|one-time-code)(?:\s|$)/i;
   function getShadowRootFast(el) {
-    if (!el || NON_SHADOW_TAGS.has(el.tagName)) return null;
+    if (!el || (NON_SHADOW_TAGS.has(el.tagName) && !el.shadowRoot)) return null;
     return "openOrClosedShadowRoot" in el ? el.openOrClosedShadowRoot : el.shadowRoot;
   }
   function resolveAriaElements(el, propName, attrName) {
@@ -28,10 +28,10 @@
     return out;
   }
   function fail(code, message) { const error = Error(message); error.code = code; throw error; }
-  function reference(el, observedName) {
+  function reference(el, observedName, knownRole) {
     let ref = identities.get(el);
     if (!ref) { ref = epoch + "-e" + ++nextRef; identities.set(el, ref); }
-    if (!references.has(ref) || observedName !== undefined) references.set(ref, {node: new WeakRef(el), role: roleOf(el), type: el.type, name: observedName});
+    if (!references.has(ref) || observedName !== undefined) references.set(ref, {node: new WeakRef(el), role: knownRole !== undefined ? knownRole : roleOf(el), type: el.type, name: observedName});
     if (references.size > 4096) references.delete(references.keys().next().value);
     return ref;
   }
@@ -130,6 +130,15 @@
     if (!enabled(el)) fail("DISABLED", "Element is disabled");
     if (editing && el.readOnly) fail("READ_ONLY", "Element is read-only");
     if (!args.force && !visible(el)) fail("NOT_VISIBLE", "Element is not visible");
+    if (typeof el.scrollIntoView === "function") {
+      const rect = el.getBoundingClientRect?.();
+      if (rect && rect.width > 0 && rect.height > 0) {
+        const bounds = viewportBounds();
+        if (rect.bottom <= bounds.top || rect.top >= bounds.bottom || rect.right <= bounds.left || rect.left >= bounds.right) {
+          el.scrollIntoView({block: "center", inline: "nearest", behavior: "instant"});
+        }
+      }
+    }
   }
   function selectorFor(element, siblingCache) {
     const root = element.getRootNode(), parts = [];
@@ -209,12 +218,14 @@
     }
     return options;
   }
-  function describe(el, cache = new WeakMap(), selectors = true, fields = null, consumedListboxes = null) {
+  function describe(el, cache = new WeakMap(), selectors = true, fields = null, consumedListboxes = null, precomputed = null) {
     const wants = field => fields === null || fields.has(field);
-    const rect = el.getBoundingClientRect();
+    const hasPrecomputed = precomputed && typeof precomputed === "object";
+    const rect = hasPrecomputed ? precomputed.rect : el.getBoundingClientRect();
     const observedName = wants("accessibleName") ? accessibleName(el).slice(0, 180) : undefined;
     const role = roleOf(el);
-    const result = {ref: reference(el, observedName), tag: el.tagName.toLowerCase(), role, visible: visible(el, rect), enabled: enabled(el)};
+    const isVisible = hasPrecomputed ? precomputed.visible : visible(el, rect);
+    const result = {ref: reference(el, observedName, role), tag: el.tagName.toLowerCase(), role, visible: isVisible, enabled: enabled(el)};
     if (wants("accessibleName")) result.accessibleName = observedName;
     if (wants("text")) {
       const label = el.getAttribute("aria-label") || (el.labels ? [...el.labels].map(label => label.textContent).join(" ") : "");
@@ -336,6 +347,7 @@
     return {left: visual?.offsetLeft || 0, top: visual?.offsetTop || 0, right: (visual?.offsetLeft || 0) + width, bottom: (visual?.offsetTop || 0) + height};
   }
   function renderFrame() {
+    if (typeof requestAnimationFrame !== "function") return Promise.resolve();
     return new Promise(resolve => {
       let frame, timer;
       const finish = () => { clearTimeout(timer); if (frame) cancelAnimationFrame(frame); resolve(); };
@@ -354,11 +366,13 @@
       actionable(el, args); bounds = viewportBounds(); rect = el.getBoundingClientRect();
     }
     let point, hit;
+    const hasHitTest = typeof document.elementFromPoint === "function";
     for (let attempt = 0; attempt < 2; attempt++) {
       const left = Math.max(bounds.left, rect.left), top = Math.max(bounds.top, rect.top);
       const right = Math.min(bounds.right, rect.right), bottom = Math.min(bounds.bottom, rect.bottom);
       if (right <= left || bottom <= top) fail("NOT_VISIBLE", "Element does not intersect the rendered viewport");
       point = {clientX: (left + right) / 2, clientY: (top + bottom) / 2, bubbles: true, cancelable: true, view: window};
+      if (!hasHitTest) return point;
       hit = hitAt(point);
       if (hit || args.force || attempt === 1) break;
       await renderFrame(); bounds = viewportBounds(); rect = el.getBoundingClientRect();
@@ -368,10 +382,10 @@
   }
   async function mouseClick(el, args, detail) {
     const point = await pointer(el, args);
-    el.dispatchEvent(new PointerEvent("pointerdown", {...point, pointerType: "mouse", pointerId: 1, buttons: 1}));
+    if (typeof PointerEvent === "function") el.dispatchEvent(new PointerEvent("pointerdown", {...point, pointerType: "mouse", pointerId: 1, buttons: 1}));
     const proceed = el.dispatchEvent(new MouseEvent("mousedown", {...point, buttons: 1, detail}));
     if (proceed) el.focus({preventScroll: true});
-    el.dispatchEvent(new PointerEvent("pointerup", {...point, pointerType: "mouse", pointerId: 1}));
+    if (typeof PointerEvent === "function") el.dispatchEvent(new PointerEvent("pointerup", {...point, pointerType: "mouse", pointerId: 1}));
     el.dispatchEvent(new MouseEvent("mouseup", {...point, detail}));
     // HTMLElement.click applies native checkbox/radio defaults; event dispatch alone does not.
     if (typeof el.click === "function") el.click();
@@ -384,8 +398,9 @@
     return {clientX: x, clientY: y, bubbles: true, cancelable: true, view: window};
   }
   function hitAt(point) {
+    if (typeof document.elementFromPoint !== "function") return null;
     let el = document.elementFromPoint(point.clientX, point.clientY);
-    while (true) {
+    while (el) {
       const sr = getShadowRootFast(el);
       if (!sr?.elementFromPoint) break;
       const inner = sr.elementFromPoint(point.clientX, point.clientY);
@@ -399,6 +414,7 @@
     return false;
   }
   function dispatchPointer(el, name, point, buttons = 0) {
+    if (typeof PointerEvent !== "function") return true;
     return el.dispatchEvent(new PointerEvent(name, {...point, pointerType: "mouse", pointerId: 1, isPrimary: true, buttons, button: 0}));
   }
   function inputDuration(args) {
@@ -642,6 +658,9 @@
           if (!sameUrl(location.href, startUrl)) {
             return {results, completed: results.length, error: {index: index + 1, code: "STALE_REFERENCE", message: "Page URL changed during batch; observe before continuing"}};
           }
+          if (step.op === "click" && step.args?.waitForSettle && !results[results.length - 1]?.result?.pageSettle) {
+            await waitForDomSettle(step.args.waitForSettle, step.args.timeoutMs);
+          }
           if (["fill", "type", "clear", "check", "select"].includes(step.op)) {
             await Promise.resolve();
             if (typeof requestAnimationFrame === "function") await renderFrame();
@@ -712,7 +731,26 @@
         }
         for (const el of roots[i].querySelectorAll("*")) { const sr = getShadowRootFast(el); if (sr) roots.push(sr); }
       }
-      const selected = args.includeHidden ? candidates : candidates.filter(visible);
+      let selected;
+      const rectCache = !args.includeHidden ? new WeakMap() : null;
+      if (args.includeHidden) {
+        selected = candidates;
+      } else {
+        selected = [];
+        for (const el of candidates) {
+          if (!el?.isConnected) continue;
+          const style = getComputedStyle(el);
+          if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") continue;
+          if (typeof el.checkVisibility === "function" && style.display !== "contents") {
+            if (!el.checkVisibility({checkOpacity: false, checkVisibilityCSS: true})) continue;
+          }
+          const rect = el.getBoundingClientRect();
+          if (rect.width > 0 && rect.height > 0) {
+            rectCache.set(el, {rect, visible: true});
+            selected.push(el);
+          }
+        }
+      }
       const wantsOptions = responseFields === null || responseFields.has("type") || responseFields.has("options");
       const consumedListboxes = new Set();
       if (wantsOptions) {
@@ -737,7 +775,7 @@
         : selected;
       return {url: location.href, title: document.title, readyState: document.readyState,
         text: text.slice(textOffset, textOffset + limit), textLength: text.length, textTruncated: textOffset + limit < text.length,
-        elements: filteredSelected.slice(offset, offset + max).map(el => describe(el, cache, args.selectors !== false, responseFields, consumedListboxes)),
+        elements: filteredSelected.slice(offset, offset + max).map(el => describe(el, cache, args.selectors !== false, responseFields, consumedListboxes, rectCache?.get(el) || null)),
         elementCount: max > 0 ? filteredSelected.length : null, ...(max === 0 ? {elementsComplete: false} : {}), nextOffset: offset + max < filteredSelected.length ? offset + max : null,
         ...(iframes.length ? {iframes} : {}),
         scroll: position(window), viewport: viewportInfo(), documentId: epoch};
@@ -821,13 +859,16 @@
         el.dispatchEvent(new Event("input", {bubbles: true, composed: true})); el.dispatchEvent(new Event("change", {bubbles: true, composed: true}));
         return {values: [...el.selectedOptions].map(option => option.value)};
       }
-      if (roleOf(el) === "combobox") {
+      const role = roleOf(el);
+      if (role === "combobox" || role === "listbox" || el.getAttribute?.("aria-haspopup") === "listbox") {
         const values = args.values || [String(args.value ?? "")];
         if (!Array.isArray(values) || values.length !== 1 || !values[0]) fail("INVALID_ARGUMENT", "Invalid selected values");
         const targetValue = values[0];
+        const normTarget = normalized(targetValue), lowerTarget = normTarget.toLowerCase();
         const findOption = () => {
-          const candidates = [...comboboxOptions(el), ...portalComboboxOptions(el)];
-          return candidates.find(opt => opt.getAttribute?.("aria-disabled") !== "true" && (opt.getAttribute?.("data-value") === targetValue || opt.getAttribute?.("value") === targetValue || normalized(opt.innerText || opt.textContent) === normalized(targetValue)));
+          const candidates = [...new Set([...(el.querySelectorAll?.('[role="option"]') || []), ...comboboxOptions(el), ...portalComboboxOptions(el)])].filter(opt => opt.getAttribute?.("aria-disabled") !== "true");
+          return candidates.find(opt => opt.getAttribute?.("data-value") === targetValue || opt.getAttribute?.("value") === targetValue || normalized(opt.innerText || opt.textContent) === normTarget)
+            || candidates.find(opt => (opt.getAttribute?.("data-value") || "").toLowerCase() === lowerTarget || (opt.getAttribute?.("value") || "").toLowerCase() === lowerTarget || normalized(opt.innerText || opt.textContent).toLowerCase() === lowerTarget);
         };
         let matched = findOption();
         if (!matched) {
@@ -844,11 +885,19 @@
       fail("INVALID_TARGET", "select requires a select element");
     }
     if (op === "check") {
-      if (!(el instanceof HTMLInputElement) || !["checkbox", "radio"].includes(el.type)) fail("INVALID_TARGET", "check requires checkbox or radio");
+      if (typeof HTMLInputElement === "function" && el instanceof HTMLInputElement && ["checkbox", "radio"].includes(el.type)) {
+        const checked = args.checked ?? true;
+        if (typeof checked !== "boolean" || (el.type === "radio" && !checked)) fail("INVALID_ARGUMENT", "Radio buttons can only be checked; checked must be boolean");
+        if (el.checked !== checked) el.click();
+        return {checked: el.checked};
+      }
+      const role = roleOf(el);
+      if (!["checkbox", "radio", "switch", "menuitemcheckbox", "menuitemradio"].includes(role)) fail("INVALID_TARGET", "check requires checkbox or radio");
       const checked = args.checked ?? true;
-      if (typeof checked !== "boolean" || (el.type === "radio" && !checked)) fail("INVALID_ARGUMENT", "Radio buttons can only be checked; checked must be boolean");
-      if (el.checked !== checked) el.click();
-      return {checked: el.checked};
+      if (typeof checked !== "boolean" || ((role === "radio" || role === "menuitemradio") && !checked)) fail("INVALID_ARGUMENT", "Radio buttons can only be checked; checked must be boolean");
+      const currentChecked = el.getAttribute?.("aria-checked") === "true";
+      if (currentChecked !== checked) await mouseClick(el, args, 1);
+      return {checked: el.getAttribute?.("aria-checked") === "true"};
     }
     if (op === "press") {
       const res = await observeEffect(el, () => pressKey(el, args));
