@@ -139,6 +139,36 @@ def run_step(url,token,device,plan):
 
 _SCROLL_RECOVERY_OPS = frozenset({'click', 'double_click', 'fill', 'type', 'clear', 'check', 'select'})
 _RECOVERY_TARGET_KEYS = ('ref', 'selector', 'role', 'name', 'label', 'testId', 'textQuery', 'exact')
+_UNSUPPORTED_WAIT_FOR_SETTLE = set()
+
+
+def _is_unknown_field_error(error):
+    msg = str(error)
+    return 'INVALID_ARGUMENT' in msg and 'unknown field' in msg
+
+
+def _strip_wait_for_settle(op, values):
+    if 'waitForSettle' in values:
+        return {k: v for k, v in values.items() if k != 'waitForSettle'}
+    if op == 'batch' and isinstance(values.get('steps'), list):
+        changed = False
+        new_steps = []
+        for step in values['steps']:
+            if isinstance(step, dict) and isinstance(step.get('args'), dict) and 'waitForSettle' in step['args']:
+                changed = True
+                new_steps.append({**step, 'args': {k: v for k, v in step['args'].items() if k != 'waitForSettle'}})
+            else:
+                new_steps.append(step)
+        if changed:
+            return {**values, 'steps': new_steps}
+    return values
+
+
+def _map_auto_activate(values):
+    mapped = {k: v for k, v in values.items() if k != 'autoActivate'}
+    if 'active' not in mapped:
+        mapped['active'] = values['autoActivate']
+    return mapped
 
 
 def _tab_dict(values):
@@ -241,7 +271,28 @@ def _run_select_with_recovery(core, dispatch, send_values, *, auto_scroll):
 def execute_browser_command(url, token, device, operation, arguments):
     with COMMAND_ORDER.enter(device, operation, arguments):
         def dispatch(op, values):
-            return run_command(url, token, device, op, values, request=broker_api)
+            cache_key = (url, device)
+            send_values = _strip_wait_for_settle(op, values) if cache_key in _UNSUPPORTED_WAIT_FOR_SETTLE else values
+            try:
+                return run_command(url, token, device, op, send_values, request=broker_api)
+            except RuntimeError as error:
+                if not _is_unknown_field_error(error):
+                    raise
+                retried_values = send_values
+                stripped = _strip_wait_for_settle(op, retried_values)
+                if stripped is not retried_values:
+                    _UNSUPPORTED_WAIT_FOR_SETTLE.add(cache_key)
+                    retried_values = stripped
+                    try:
+                        return run_command(url, token, device, op, retried_values, request=broker_api)
+                    except RuntimeError as retry_err:
+                        if not _is_unknown_field_error(retry_err):
+                            raise
+                        error = retry_err
+                if op == 'open' and 'autoActivate' in retried_values:
+                    retried_values = _map_auto_activate(retried_values)
+                    return run_command(url, token, device, op, retried_values, request=broker_api)
+                raise error
         def core(op, values):
             return execute_navigation(dispatch, op, values)
         def execute(op, values):

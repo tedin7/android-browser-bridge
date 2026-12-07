@@ -106,6 +106,7 @@ def _call(name, arguments):
 
 class MacroAndDispatchTests(unittest.TestCase):
     def setUp(self):
+        mcp_server._UNSUPPORTED_WAIT_FOR_SETTLE.clear()
         self.broker = _FakeBroker()
         self.env = patch.dict(os.environ, {"BROWSER_BRIDGE_TOKEN": "test-token"})
         self.env.start()
@@ -115,6 +116,7 @@ class MacroAndDispatchTests(unittest.TestCase):
     def tearDown(self):
         self.broker_patch.stop()
         self.env.stop()
+        mcp_server._UNSUPPORTED_WAIT_FOR_SETTLE.clear()
 
     def test_request_lane_routes_browser_macro_to_action(self):
         self.assertEqual(
@@ -238,3 +240,72 @@ class MacroAndDispatchTests(unittest.TestCase):
         self.assertTrue(err)
         err, _ = _call("browser_macro", {"device": "d1", "macro": "navigate_and_read", "args": {"url": "https://example.test"}})
         self.assertTrue(err)
+
+    def test_legacy_105_broker_strips_and_caches_wait_for_settle_and_maps_auto_activate(self):
+        class _Legacy105Broker(_FakeBroker):
+            def _dispatch(self, op, args):
+                if "waitForSettle" in args:
+                    raise RuntimeError("INVALID_ARGUMENT: args: unknown field")
+                if op == "open" and "autoActivate" in args:
+                    raise RuntimeError("INVALID_ARGUMENT: args: unknown field")
+                res = super()._dispatch(op, args)
+                if isinstance(res, dict):
+                    res.pop("pageSettle", None)
+                return res
+
+        legacy = _Legacy105Broker()
+        with patch.object(mcp_server, "LOCAL_BROKER", legacy):
+            err, res = _call("browser_macro", {
+                "device": "d1",
+                "macro": "open_and_read",
+                "args": {"url": "https://example.test/legacy"},
+            })
+            self.assertFalse(err)
+            self.assertEqual(res["tabId"], 7)
+            self.assertEqual(res["url"], "https://example.test/legacy")
+
+            open_calls = [a for op, a in legacy.calls if op == "open"]
+            self.assertEqual(len(open_calls), 2)
+            self.assertTrue(open_calls[0].get("waitForSettle"))
+            self.assertNotIn("waitForSettle", open_calls[1])
+            self.assertEqual(len(mcp_server._UNSUPPORTED_WAIT_FOR_SETTLE), 1)
+
+            err, click_res = _call("browser_command", {
+                "device": "d1",
+                "op": "click",
+                "args": {"tabId": 7, "selector": "#ok"},
+            })
+            self.assertFalse(err)
+            self.assertTrue(click_res["ok"])
+            click_calls = [a for op, a in legacy.calls if op == "click"]
+            self.assertEqual(len(click_calls), 1)
+            self.assertNotIn("waitForSettle", click_calls[0])
+
+            err, _ = _call("browser_command", {
+                "device": "d1",
+                "op": "open",
+                "args": {"url": "https://example.test/bg", "autoActivate": False},
+            })
+            self.assertFalse(err)
+            bg_open_calls = [a for op, a in legacy.calls if op == "open" and a.get("url") == "https://example.test/bg"]
+            self.assertEqual(len(bg_open_calls), 2)
+            self.assertNotIn("waitForSettle", bg_open_calls[0])
+            self.assertNotIn("autoActivate", bg_open_calls[1])
+            self.assertIs(bg_open_calls[1].get("active"), False)
+
+    def test_execute_navigation_retries_without_wait_for_settle_directly(self):
+        from browser_navigation import execute_navigation
+
+        seen = []
+
+        def raw_dispatch(op, args):
+            seen.append((op, dict(args)))
+            if "waitForSettle" in args:
+                raise RuntimeError("INVALID_ARGUMENT: args: unknown field")
+            return {"id": 9, "url": args["url"], "readyState": "complete"}
+
+        res = execute_navigation(raw_dispatch, "open", {"url": "https://example.test/direct", "waitUntil": "complete"})
+        self.assertEqual(res["id"], 9)
+        self.assertEqual(len(seen), 2)
+        self.assertTrue(seen[0][1].get("waitForSettle"))
+        self.assertNotIn("waitForSettle", seen[1][1])

@@ -84,7 +84,17 @@ def execute_navigation(dispatch, op, args):
     command_args = {**args, "waitUntil": "none"}
     if op in ("open", "navigate") and command_args.get("waitForSettle") is not False:
         command_args["waitForSettle"] = True
-    result = dispatch(op, command_args)
+    try:
+        result = dispatch(op, command_args)
+    except RuntimeError as error:
+        if (
+            "waitForSettle" in command_args
+            and "INVALID_ARGUMENT" in str(error)
+            and "unknown field" in str(error)
+        ):
+            result = dispatch(op, {k: v for k, v in command_args.items() if k != "waitForSettle"})
+        else:
+            raise
     if _http_snapshot(result) and result.get("readyState") == "complete":
         if op == "open" or isinstance(result.get("pageSettle"), dict):
             return result
