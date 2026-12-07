@@ -82,9 +82,22 @@ def execute_navigation(dispatch, op, args):
             raise NavigationError("NAVIGATION_PRECONDITION", "A readable HTTP(S) page snapshot is required. Run foreground for this tab and verify read before navigating.")
 
     command_args = {**args, "waitUntil": "none"}
+    if op in ("open", "navigate") and command_args.get("waitForSettle") is not False:
+        command_args["waitForSettle"] = True
     result = dispatch(op, command_args)
-    if op == "open" and _http_snapshot(result) and result.get("readyState") == "complete":
-        return result
+    if _http_snapshot(result) and result.get("readyState") == "complete":
+        if op == "open" or isinstance(result.get("pageSettle"), dict):
+            return result
+        if protected_previous or (
+            previous is not None and (
+                result["url"] != previous["url"]
+                or (
+                    bool(previous.get("documentId")) and bool(result.get("documentId"))
+                    and result["documentId"] != previous["documentId"]
+                )
+            )
+        ):
+            return result
     # The deadline bounds completion verification, rather than treating the
     # duration of the single navigation submission as permission to replay it.
     deadline = time.monotonic() + timeout
@@ -92,7 +105,7 @@ def execute_navigation(dispatch, op, args):
     if tab_id is None:
         tab_id = args.get("tabId")
     read_args = _snapshot_args(args, tab_id)
-    interval = 0.025
+    interval = 0.015
     while True:
         try:
             current = dispatch("read", read_args)
@@ -113,4 +126,4 @@ def execute_navigation(dispatch, op, args):
         if remaining <= 0:
             raise NavigationError("NAVIGATION_TIMEOUT", "Navigation was submitted once, but its completed document transition could not be verified. It may still complete; do not repeat it automatically. Run foreground for this tab and inspect its state.")
         time.sleep(min(interval, remaining))
-        interval = min(0.1, interval * 1.5)
+        interval = min(0.06, interval * 1.5)

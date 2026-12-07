@@ -66,6 +66,29 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(result['id'],7)
         self.assertEqual(len(calls),1)
         self.assertEqual(calls[0][0],'open')
+        self.assertTrue(calls[0][1]['waitForSettle'])
+
+    def test_navigate_returns_immediately_with_page_settle_or_new_url(self):
+        calls=[]
+        def dispatch(op,args):
+            calls.append((op,args))
+            if op=='read':
+                return snapshot('https://example.org/old')
+            return {'url':'https://example.org/new','readyState':'complete','pageSettle':{'stable':True}}
+        result=execute_navigation(dispatch,'navigate',{'tabId':7,'url':'https://example.org/new','waitUntil':'complete'})
+        self.assertEqual(result['url'],'https://example.org/new')
+        self.assertEqual([op for op,_ in calls],['read','navigate'])
+        self.assertTrue(calls[1][1]['waitForSettle'])
+
+    def test_navigate_preserves_explicit_wait_for_settle_false(self):
+        calls=[]
+        def dispatch(op,args):
+            calls.append((op,args))
+            if op=='read':
+                return snapshot('https://example.org/old')
+            return {'url':'https://example.org/new','readyState':'complete'}
+        execute_navigation(dispatch,'navigate',{'tabId':7,'url':'https://example.org/new','waitUntil':'complete','waitForSettle':False})
+        self.assertFalse(calls[1][1]['waitForSettle'])
 
     def test_timeout_dispatches_navigation_once_and_remains_uncertain(self):
         calls=[]

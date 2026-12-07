@@ -30,7 +30,7 @@ class SettleTest(unittest.TestCase):
         return {'readyState': state, 'elements': [element('e%d' % i, 'x%d' % i) for i in range(n)]}
 
     def test_waits_until_count_is_stable_for_two_further_reads(self):
-        evidence, clock = self.run_settle([self.page(3), self.page(5), self.page(9), self.page(9), self.page(9)])
+        evidence, clock = self.run_settle([self.page(3), self.page(5), self.page(9), self.page(9), self.page(9)], repeats=2)
         self.assertTrue(evidence['stable'])
         self.assertEqual(evidence['elements'], 9)
         self.assertAlmostEqual(clock.now, 4 * page_wait.SETTLE_INTERVAL)
@@ -39,14 +39,14 @@ class SettleTest(unittest.TestCase):
         clock, starts = Clock(), []
         def dispatch(op, args):
             starts.append(clock.now)
-            clock.now += 0.15  # a read over the network
+            clock.now += 0.05  # a read over the network
             return self.page(4)
-        evidence = page_wait.settle(dispatch, {'tabId': 1}, clock=clock, sleep=clock.sleep)
+        evidence = page_wait.settle(dispatch, {'tabId': 1}, repeats=2, clock=clock, sleep=clock.sleep)
         self.assertTrue(evidence['stable'])
         self.assertEqual(len(starts), 3)
         for earlier, later in zip(starts, starts[1:]):
             self.assertAlmostEqual(later - earlier, page_wait.SETTLE_INTERVAL)
-        self.assertAlmostEqual(clock.now, 2 * page_wait.SETTLE_INTERVAL + 0.15)
+        self.assertAlmostEqual(clock.now, 2 * page_wait.SETTLE_INTERVAL + 0.05)
 
     def test_slow_reads_are_not_followed_by_a_pause(self):
         clock, sleeps = Clock(), []
@@ -56,7 +56,7 @@ class SettleTest(unittest.TestCase):
         def sleep(seconds):
             sleeps.append(seconds)
             clock.sleep(seconds)
-        evidence = page_wait.settle(dispatch, {'tabId': 1}, clock=clock, sleep=sleep)
+        evidence = page_wait.settle(dispatch, {'tabId': 1}, repeats=2, clock=clock, sleep=sleep)
         self.assertTrue(evidence['stable'])
         self.assertEqual(sleeps, [])
         self.assertAlmostEqual(clock.now, 1.5)
@@ -85,8 +85,14 @@ class SettleTest(unittest.TestCase):
         self.assertTrue(evidence['stable'])
 
     def test_hidden_elements_are_not_counted(self):
-        page = {'elements': [element('a', 'A'), element('b', 'B', visible=False)]}
-        self.assertEqual(len(page_wait.visible_elements(page)), 1)
+        page = {'elements': [element('a', 'A'), element('b', 'B', visible=False), {'ref': 'c', 'accessibleName': 'C'}]}
+        self.assertEqual(len(page_wait.visible_elements(page)), 2)
+
+    def test_empty_page_settles_after_two_consecutive_reads(self):
+        evidence, clock = self.run_settle([self.page(0), self.page(0)])
+        self.assertTrue(evidence['stable'])
+        self.assertEqual(evidence['elements'], 0)
+        self.assertAlmostEqual(clock.now, page_wait.SETTLE_INTERVAL)
 
     def test_settle_requests_minimal_response_fields(self):
         seen_args = []
@@ -99,11 +105,14 @@ class SettleTest(unittest.TestCase):
         self.assertTrue(all(op == 'read' and args.get('responseFields') == [] for op, args in seen_args))
 
     def test_settle_interval_and_repeats_override(self):
-        self.assertEqual(page_wait.SETTLE_INTERVAL, 0.2)
-        evidence, clock = self.run_settle([self.page(4), self.page(4)], repeats=1)
+        self.assertEqual(page_wait.SETTLE_INTERVAL, 0.08)
+        self.assertEqual(page_wait.SETTLE_REPEATS, 1)
+        self.assertEqual(page_wait.SETTLE_LIMIT, 2.0)
+        self.assertEqual(page_wait.READ_ELEMENTS, 80)
+        evidence, clock = self.run_settle([self.page(4), self.page(4), self.page(4)], repeats=2)
         self.assertTrue(evidence['stable'])
         self.assertEqual(evidence['elements'], 4)
-        self.assertAlmostEqual(clock.now, page_wait.SETTLE_INTERVAL)
+        self.assertAlmostEqual(clock.now, 2 * page_wait.SETTLE_INTERVAL)
 
 
 class ClickRecoveryTest(unittest.TestCase):
@@ -123,7 +132,11 @@ class ClickRecoveryTest(unittest.TestCase):
 
     def recover(self, run, pages, values):
         reads = iter(pages)
-        return page_wait.click_with_recovery(run, lambda op, args: next(reads), values, clock=self.clock, sleep=self.clock.sleep)
+        def dispatch(op, args):
+            if op == 'scroll':
+                return {'scrolled': True}
+            return next(reads)
+        return page_wait.click_with_recovery(run, dispatch, values, clock=self.clock, sleep=self.clock.sleep)
 
     def test_normal_click_needs_no_recovery(self):
         result, recovery = self.recover(self.make_run(set()), [], {'tabId': 1, 'ref': 'e1'})
@@ -150,7 +163,7 @@ class ClickRecoveryTest(unittest.TestCase):
         stable = {'elements': opened}
         result, recovery = self.recover(self.make_run({'e1'}), [{'url': 'https://s.test/', 'elements': hidden}] + [stable] * 6, {'tabId': 1, 'ref': 'e1'})
         self.assertEqual(recovery['recovery'], 'opened_menu_and_clicked')
-        self.assertEqual([c[1].get('ref') for c in self.calls if c[0] == 'click'], ['e1', 'm1', 'n9'])
+        self.assertEqual([c[1].get('ref') for c in self.calls if c[0] == 'click'], ['e1', 'e1', 'm1', 'n9'])
 
     def test_no_menu_button_reports_the_original_error(self):
         page = {'url': 'https://s.test/', 'elements': [element('e1', 'Reports', '#', visible=False)]}
@@ -163,6 +176,99 @@ class ClickRecoveryTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             self.recover(self.make_run({'e1'}), [page], {'tabId': 1, 'ref': 'e1'})
         self.assertNotIn('navigate', [c[0] for c in self.calls])
+
+
+class ActionScrollAndAriaRecoveryTest(unittest.TestCase):
+    HIDDEN = RuntimeError('NOT_VISIBLE: Element does not intersect the rendered viewport')
+
+    def test_scroll_recovery_retries_once_on_not_visible(self):
+        calls = []
+        scrolled = False
+
+        def run(op, values):
+            calls.append(('run', op, dict(values)))
+            if not scrolled:
+                raise self.HIDDEN
+            return {'ok': True}
+
+        def dispatch(op, args):
+            nonlocal scrolled
+            calls.append(('dispatch', op, dict(args)))
+            if op == 'scroll':
+                scrolled = True
+                return {'ok': True}
+            raise AssertionError(f'unexpected dispatch: {op}')
+
+        result, recovery = page_wait.action_with_scroll_recovery(
+            run, dispatch, 'type', {'tabId': 2, 'selector': '#msg', 'text': 'hi'}
+        )
+        self.assertEqual(result, {'ok': True})
+        self.assertEqual(recovery, {'recovery': 'scrolled_into_view'})
+        self.assertEqual(calls[1], ('dispatch', 'scroll', {'tabId': 2, 'mode': 'intoView', 'block': 'center', 'selector': '#msg'}))
+
+    def test_scroll_recovery_disabled_raises(self):
+        def run(op, values):
+            raise self.HIDDEN
+        with self.assertRaises(RuntimeError):
+            page_wait.action_with_scroll_recovery(run, lambda op, a: {}, 'type', {'tabId': 2, 'ref': 'e1'}, auto_scroll=False)
+
+    def test_scroll_recovery_click_falls_back_to_href(self):
+        calls = []
+        def run(op, values):
+            calls.append((op, dict(values)))
+            if op == 'click':
+                raise self.HIDDEN
+            return {'navigated': True}
+        def dispatch(op, args):
+            if op == 'scroll':
+                return {'ok': True}
+            return {'url': 'https://site.test/', 'elements': [element('e1', 'Docs', '/docs', visible=False)]}
+        result, recovery = page_wait.action_with_scroll_recovery(run, dispatch, 'click', {'tabId': 1, 'ref': 'e1'})
+        self.assertEqual(result, {'navigated': True})
+        self.assertEqual(recovery['recovery'], 'followed_href')
+
+    def test_aria_check_recovery_clicks_when_invalid_target(self):
+        dispatched = []
+        def run(op, values):
+            raise RuntimeError('INVALID_TARGET: not a native checkbox')
+        def dispatch(op, args):
+            dispatched.append((op, dict(args)))
+            if op == 'inspect':
+                return {'checked': False}
+            return {'ok': True}
+        result, recovery = page_wait.aria_check_recovery(run, dispatch, {'tabId': 3, 'ref': 'e2', 'checked': True})
+        self.assertEqual(result, {'checked': True, 'ariaFallback': True})
+        self.assertEqual(recovery, {'recovery': 'aria_check'})
+        self.assertEqual(dispatched[-1], ('click', {'tabId': 3, 'ref': 'e2', 'waitForSettle': True}))
+
+    def test_aria_check_recovery_noop_when_already_desired_state(self):
+        dispatched = []
+        def run(op, values):
+            raise RuntimeError('INVALID_TARGET: not a native checkbox')
+        def dispatch(op, args):
+            dispatched.append((op, dict(args)))
+            return {'checked': True}
+        result, recovery = page_wait.aria_check_recovery(run, dispatch, {'tabId': 3, 'ref': 'e2', 'checked': True})
+        self.assertEqual(result, {'checked': True, 'ariaFallback': True})
+        self.assertEqual(recovery, {'recovery': 'aria_check'})
+        self.assertEqual([op for op, _ in dispatched], ['inspect'])
+
+    def test_aria_select_recovery_opens_and_clicks_option_case_insensitive(self):
+        dispatched = []
+        def run(op, values):
+            raise RuntimeError('INVALID_TARGET: not a native select')
+        def dispatch(op, args):
+            dispatched.append((op, dict(args)))
+            if op == 'locate' and args.get('name'):
+                return {'elements': []}
+            if op == 'locate':
+                return {'elements': [{'ref': 'opt2', 'name': 'Editor'}]}
+            return {'ok': True}
+        result, recovery = page_wait.aria_select_recovery(run, dispatch, {'tabId': 4, 'ref': 'e3', 'values': ['editor']})
+        self.assertEqual(result, {'values': ['editor'], 'ariaFallback': True})
+        self.assertEqual(recovery, {'recovery': 'aria_select'})
+        self.assertEqual(dispatched[0], ('click', {'tabId': 4, 'ref': 'e3', 'waitForSettle': True}))
+        self.assertEqual(dispatched[-1], ('click', {'tabId': 4, 'ref': 'opt2', 'waitForSettle': True}))
 
 
 class OpenSettleTargetTest(unittest.TestCase):
