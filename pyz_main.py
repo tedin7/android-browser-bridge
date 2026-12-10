@@ -2,16 +2,13 @@
 
 The package is extracted once per archive content into a private cache directory, so
 Python reuses the compiled bytecode on later starts instead of recompiling every module
-in a fresh temporary directory. If that directory cannot be used safely, the archive is
-extracted into a temporary directory as before.
+in a fresh temporary directory. Heavy extraction modules (zipfile/tempfile/shutil) are
+imported only on cold cache misses.
 """
 import hashlib
 import os
 import runpy
-import shutil
 import sys
-import tempfile
-import zipfile
 from pathlib import Path
 
 CACHE_NAME = "android-browser-bridge"
@@ -32,11 +29,16 @@ def cached_extraction(archive_path, base=None):
         with open(archive_path, "rb") as stream:
             digest = hashlib.sha256(stream.read()).hexdigest()[:32]
         base = Path(base) if base is not None else cache_base()
-        base.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if not base.exists():
+            base.mkdir(parents=True, exist_ok=True, mode=0o700)
         if not private_directory(base):
             return None
         directory = base / digest
         if not directory.exists():
+            import shutil
+            import tempfile
+            import zipfile
+
             staging = tempfile.mkdtemp(prefix=".extract-", dir=base)
             try:
                 with zipfile.ZipFile(archive_path) as archive:
@@ -50,7 +52,7 @@ def cached_extraction(archive_path, base=None):
         if not private_directory(directory) or not (directory / "launcher.py").is_file():
             return None
         return directory
-    except (OSError, zipfile.BadZipFile):
+    except Exception:
         return None
 
 
@@ -63,6 +65,9 @@ def main():
     directory = cached_extraction(sys.argv[0])
     if directory is not None:
         return run(directory)
+    import tempfile
+    import zipfile
+
     with tempfile.TemporaryDirectory(prefix="browser-bridge-") as fallback:
         with zipfile.ZipFile(sys.argv[0]) as archive:
             archive.extractall(fallback)

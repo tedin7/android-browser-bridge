@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """MCP stdio adapter. No third-party dependencies; stdout is JSON-RPC only."""
-import hashlib
 import json
 import os
 import sys
@@ -9,23 +8,40 @@ import secrets
 import time
 from bridge import OPERATIONS, ROOT, api, run_command
 from operation_registry import PRODUCT_VERSION, REGISTRY
-from step_runtime import execute_step, validate_plan
 from protocol_adapter import ProtocolAdapter, ProtocolError
 from mcp_tasks import MCPTasksAdapter
 from tool_schema_policy import project_tools
 from mcp_app import resource_descriptor, read_resource, tool_metadata
 from mcp_guidance import failure, local_android_foreground
-from browser_navigation import execute_navigation, NAVIGATION_OPERATIONS
 from response_policy import response_options, prepare_arguments, project_response, image_content, serialize_result, RESULT_FIELDS, native_elements
 from command_order import CommandOrder
 from observation_cache import ObservationCache
 from secret_file import resolve_value_file, scrub
-from mcp_macros import execute_macro, MACRO_NAMES
-import page_wait
-import goal_step
+
+NAVIGATION_OPERATIONS = frozenset({"open", "navigate", "back", "forward", "reload"})
+MACRO_NAMES = (
+    "open_and_read",
+    "navigate_and_read",
+    "click_and_confirm_modal",
+    "click_and_wait",
+    "choose_option",
+    "fill_form",
+    "act_and_observe",
+    "read_tabs",
+)
 OBSERVATIONS=ObservationCache()
 COMMAND_ORDER = CommandOrder()
 LOCAL_BROKER = None
+_PAGE_WAIT = None
+
+
+def _page_wait():
+    global _PAGE_WAIT
+    if _PAGE_WAIT is None:
+        import page_wait as _pw
+
+        _PAGE_WAIT = _pw
+    return _PAGE_WAIT
 
 
 def broker_api(url, token, path, data):
@@ -102,6 +118,24 @@ TOOLS.extend([
 ])
 
 next(tool for tool in TOOLS if tool['name']=='browser_task')['_meta']=tool_metadata()
+
+def execute_step(*args, **kwargs):
+    from step_runtime import execute_step as _execute_step
+
+    return _execute_step(*args, **kwargs)
+
+
+def validate_plan(*args, **kwargs):
+    from step_runtime import validate_plan as _validate_plan
+
+    return _validate_plan(*args, **kwargs)
+
+
+def __getattr__(name):
+    if name == 'page_wait':
+        return _page_wait()
+    raise AttributeError(f'module {__name__!r} has no attribute {name!r}')
+
 
 def run_step(url,token,device,plan):
     plan=validate_plan(plan)
@@ -215,12 +249,13 @@ def _prepare_batch_steps(steps):
 
 
 def _run_with_scroll_recovery(core, dispatch, op, send_values, *, auto_scroll, wait):
-    if hasattr(page_wait, 'action_with_scroll_recovery'):
-        return page_wait.action_with_scroll_recovery(core, dispatch, op, send_values, auto_scroll=auto_scroll)
+    pw = _page_wait()
+    if hasattr(pw, 'action_with_scroll_recovery'):
+        return pw.action_with_scroll_recovery(core, dispatch, op, send_values, auto_scroll=auto_scroll)
     try:
         return core(op, send_values), None
     except RuntimeError as error:
-        if auto_scroll and page_wait.is_hidden_error(error):
+        if auto_scroll and pw.is_hidden_error(error):
             target = _target_dict(send_values)
             if target:
                 try:
@@ -230,18 +265,19 @@ def _run_with_scroll_recovery(core, dispatch, op, send_values, *, auto_scroll, w
                 try:
                     return core(op, send_values), {'recovery': 'scrolled_into_view'}
                 except RuntimeError as retry_err:
-                    if not (op == 'click' and wait and page_wait.is_hidden_error(retry_err)):
+                    if not (op == 'click' and wait and pw.is_hidden_error(retry_err)):
                         raise
-        if op == 'click' and wait and page_wait.is_hidden_error(error):
-            return page_wait.click_with_recovery(core, dispatch, send_values)
+        if op == 'click' and wait and pw.is_hidden_error(error):
+            return pw.click_with_recovery(core, dispatch, send_values)
         raise
 
 
 def _run_check_with_recovery(core, dispatch, send_values, *, auto_scroll):
+    pw = _page_wait()
     def run_fn(_op, vals):
         return _run_with_scroll_recovery(core, dispatch, _op, vals, auto_scroll=auto_scroll, wait=False)[0]
-    if hasattr(page_wait, 'aria_check_recovery'):
-        return page_wait.aria_check_recovery(run_fn, dispatch, send_values)
+    if hasattr(pw, 'aria_check_recovery'):
+        return pw.aria_check_recovery(run_fn, dispatch, send_values)
     try:
         return run_fn('check', send_values), None
     except RuntimeError as error:
@@ -253,10 +289,11 @@ def _run_check_with_recovery(core, dispatch, send_values, *, auto_scroll):
 
 
 def _run_select_with_recovery(core, dispatch, send_values, *, auto_scroll):
+    pw = _page_wait()
     def run_fn(_op, vals):
         return _run_with_scroll_recovery(core, dispatch, _op, vals, auto_scroll=auto_scroll, wait=False)[0]
-    if hasattr(page_wait, 'aria_select_recovery'):
-        return page_wait.aria_select_recovery(run_fn, dispatch, send_values)
+    if hasattr(pw, 'aria_select_recovery'):
+        return pw.aria_select_recovery(run_fn, dispatch, send_values)
     try:
         return run_fn('select', send_values), None
     except RuntimeError as error:
@@ -312,7 +349,11 @@ def execute_browser_command(url, token, device, operation, arguments):
                     return run_command(url, token, device, op, retried_values, request=broker_api)
                 raise error
         def core(op, values):
-            return execute_navigation(dispatch, op, values)
+            if op in NAVIGATION_OPERATIONS and values.get('waitUntil') == 'complete':
+                from browser_navigation import execute_navigation
+
+                return execute_navigation(dispatch, op, values)
+            return dispatch(op, values)
         def execute(op, values):
             auto_scroll = values.get('autoScroll', True)
             if not isinstance(auto_scroll, bool):
@@ -355,20 +396,21 @@ def execute_browser_command(url, token, device, operation, arguments):
             else:
                 result = core(op, send_values)
             if wait:
+                pw = _page_wait()
                 if isinstance(result, dict) and isinstance(result.get('pageSettle'), dict):
                     if op == 'click' and recovery is not None:
-                        result = page_wait.annotate(result, autoRecovery=recovery)
+                        result = pw.annotate(result, autoRecovery=recovery)
                 else:
                     settle_kwargs = {'need_ready': op in NAVIGATION_OPERATIONS or (recovery or {}).get('recovery') == 'followed_href'}
-                    if op in NAVIGATION_OPERATIONS and send_values.get('waitUntil') == 'complete' and _settle_accepts_repeats(page_wait.settle):
+                    if op in NAVIGATION_OPERATIONS and send_values.get('waitUntil') == 'complete' and _settle_accepts_repeats(pw.settle):
                         settle_kwargs['repeats'] = 1
                     settle_values = (
                         {**send_values, 'tabId': result['id']}
                         if op == 'open' and isinstance(result, dict) and isinstance(result.get('id'), int) and not isinstance(result.get('id'), bool) and send_values.get('tabId') is None
                         else send_values
                     )
-                    evidence = page_wait.settle(dispatch, settle_values, **settle_kwargs)
-                    result = page_wait.annotate(result, **({'pageSettle': evidence} if op != 'click' or recovery is None else {'pageSettle': evidence, 'autoRecovery': recovery}))
+                    evidence = pw.settle(dispatch, settle_values, **settle_kwargs)
+                    result = pw.annotate(result, **({'pageSettle': evidence} if op != 'click' or recovery is None else {'pageSettle': evidence, 'autoRecovery': recovery}))
             if op == 'inspect' and send_values.get('layout') is True and (not isinstance(result, dict) or not isinstance(result.get('layout'), dict)):
                 raise RuntimeError('UNSUPPORTED_OPERATION: Computed layout details require extension 0.3.1; update Firefox Browser Bridge, or use basic inspect geometry without claiming a CSS audit.')
             return result
@@ -402,6 +444,8 @@ def auto_wait_applies(op, values):
 
 
 def run_goal_tool(url, token, args):
+    import goal_step
+
     device = args['device']
     if not isinstance(args.get('tabId'), int) or isinstance(args.get('tabId'), bool) or not isinstance(args.get('goal'), str) or not 1 <= len(args['goal']) <= 300:
         raise ValueError('browser_goal needs an integer tabId and a goal of 1..300 characters')
@@ -472,6 +516,8 @@ def _read_token_cached():
 def _client_id_for_token(token):
     cid = _CLIENT_ID_CACHE.get(token)
     if cid is None:
+        import hashlib
+
         if len(_CLIENT_ID_CACHE) > 32:
             _CLIENT_ID_CACHE.clear()
         cid = hashlib.sha256(token.encode()).hexdigest()
@@ -548,6 +594,8 @@ def handle(message):
                 if operation not in REGISTRY['operations']:raise ValueError('Unknown operation')
                 result=REGISTRY['operations'][operation]
             elif params['name']=='browser_macro':
+                from mcp_macros import execute_macro
+
                 result=execute_macro(url,token,args['device'],args['macro'],args.get('args') or {},execute_command=execute_browser_command,observations=OBSERVATIONS)
             elif params['name']=='browser_goal':
                 result=run_goal_tool(url,token,args)
