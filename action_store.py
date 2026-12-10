@@ -2,7 +2,6 @@
 import hashlib
 import json
 import os
-import sqlite3
 import time
 import weakref
 import fcntl
@@ -27,6 +26,8 @@ class ActionCapacityError(ValueError):
 
 class ActionStore:
     def __init__(self,path=None,ttl=86400,limit=10000,client_limit=None):
+        import sqlite3
+
         if ttl <= 0 or limit < 1 or (client_limit is not None and client_limit < 1):
             raise ValueError('Invalid action journal limits')
         self.ttl,self.limit,self.client_limit=ttl,limit,client_limit

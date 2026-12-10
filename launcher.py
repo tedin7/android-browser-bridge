@@ -1,15 +1,28 @@
 #!/usr/bin/env python3
 """Direct browser-to-Linux connection and stdio MCP. No relay or downloads."""
-import argparse
 import json
 import os
-import ssl
 import sys
-import threading
 from pathlib import Path
 from connection import connection_path, load_connection, save_connection, validate_origin
-from bridge import make_server, token_file
-from mcp_server import main as mcp_main
+
+
+def make_server(*args, **kwargs):
+    from bridge import make_server as _make_server
+
+    return _make_server(*args, **kwargs)
+
+
+def token_file(*args, **kwargs):
+    from bridge import token_file as _token_file
+
+    return _token_file(*args, **kwargs)
+
+
+def mcp_main(*args, **kwargs):
+    from mcp_server import main as _mcp_main
+
+    return _mcp_main(*args, **kwargs)
 
 
 def validate_token_path(path):
@@ -27,6 +40,27 @@ def validate_token_path(path):
 
 
 def main():
+    argv = sys.argv[1:]
+    if len(argv) == 2 and argv[0] == "--connection-file" and not argv[1].startswith("-"):
+        profile = load_connection(Path(argv[1]).expanduser())
+        os.environ["BROWSER_BRIDGE_URL"] = profile["url"]
+        os.environ["BROWSER_BRIDGE_PUBLIC_URL"] = validate_origin(profile.get("browserUrl", profile["url"]))
+        os.environ["BROWSER_BRIDGE_TOKEN"] = profile["token"]
+        os.environ.pop("BROWSER_BRIDGE_TOKEN_FILE", None)
+        os.environ["BROWSER_BRIDGE_CONNECTION_URLS"] = "[]"
+        if profile.get("device"):
+            os.environ["BROWSER_BRIDGE_DEVICE"] = profile["device"]
+        import mcp_server
+
+        mcp_server.LOCAL_BROKER = None
+        print("Browser Bridge attached using its private runtime connection; broker remains running.", file=sys.stderr)
+        mcp_main()
+        return
+
+    import argparse
+    import ssl
+    import threading
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--connection-file", help="Attach MCP using an existing private connection JSON; never starts a server")
     parser.add_argument("--auto", action="store_true", help="Reuse the private runtime connection if present; otherwise run the local owner broker")

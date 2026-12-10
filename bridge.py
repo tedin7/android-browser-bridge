@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """Authenticated, loopback-only command broker and CLI. Python standard library."""
-import argparse
 import hmac
 import json
 import os
@@ -9,12 +8,10 @@ import secrets
 import socket
 import sys
 import threading
-import tempfile
 import time
 import http.client
 from urllib.parse import urlsplit
 from collections import defaultdict, deque
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from operation_registry import OPERATIONS, PRODUCT_VERSION, validate_arguments
 
@@ -174,6 +171,7 @@ class Broker:
             if not expected or not hmac.compare_digest(expected, supplied):
                 raise BrokerError('DEVICE_REVOKED', 'Device must be paired to share', 401)
             if self.artifacts is None:
+                import tempfile
                 from native_artifacts import NativeArtifacts
                 if self.credentials_file:
                     directory = self.credentials_file.parent / 'artifacts'
@@ -186,6 +184,7 @@ class Broker:
     def get_native_artifact(self, data):
         with self.changed:
             if self.artifacts is None:
+                import tempfile
                 from native_artifacts import NativeArtifacts
                 if self.credentials_file:
                     directory = self.credentials_file.parent / 'artifacts'
@@ -261,6 +260,7 @@ class Broker:
         if path in {'/api/tasks/start','/api/tasks/get','/api/tasks/cancel','/api/native-artifacts/get'}:
             with self.changed:
                 if self.task_runtime is None:
+                    import tempfile
                     from task_runtime import TaskRuntime
                     from task_store import TaskStore
                     if self.credentials_file:
@@ -473,6 +473,8 @@ class Broker:
 
 
 def make_server(port, token, credentials_file=None, host="127.0.0.1"):
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
     broker = Broker(credentials_file)
 
     class Handler(BaseHTTPRequestHandler):
@@ -590,6 +592,16 @@ def server(port, token, credentials_file):
     httpd.serve_forever()
 
 
+_IDEMPOTENT_API_PATHS = frozenset({'/api/devices', '/api/status', '/api/action-status', '/api/metrics'})
+_IDEMPOTENT_OPS = frozenset({'read', 'locate', 'inspect', 'tabs', 'capabilities', 'frames', 'screenshot'})
+
+
+def _can_retry_stale_keepalive(path, data):
+    if path in _IDEMPOTENT_API_PATHS:
+        return True
+    return path == '/api/execute' and isinstance(data, dict) and data.get('op') in _IDEMPOTENT_OPS
+
+
 def api(url, token, path, data, *, timeout=None):
     parts=urlsplit(url)
     if parts.scheme not in ('http','https') or not parts.hostname: raise ValueError('HTTP(S) broker URL required')
@@ -600,38 +612,45 @@ def api(url, token, path, data, *, timeout=None):
     key=(parts.scheme,parts.hostname,parts.port)
     cache=getattr(_http_connections,'cache',None)
     if cache is None: cache={};_http_connections.cache=cache
-    entry=cache.get(key)
-    connection=entry[0] if entry and time.monotonic()-entry[1]<25 else None
-    if entry and connection is None: entry[0].close()
-    if connection is None:
-        cls=http.client.HTTPSConnection if parts.scheme=='https' else http.client.HTTPConnection
-        connection=cls(parts.hostname,parts.port,timeout=timeout)
-    connection.timeout=timeout
-    if connection.sock is None:
-        connection.connect()
-    if connection.sock:
-        connection.sock.settimeout(timeout)
-        try: connection.sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
-        except OSError: pass
     payload=json.dumps(data,ensure_ascii=False,separators=(',',':')).encode()
-    try:
-        connection.request('POST',parts.path.rstrip('/')+path,body=payload,
-            headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'})
-        response=connection.getresponse();body=response.read()
-        cache[key]=(connection,time.monotonic())
-        if response.status>=400:
-            text=body.decode()
-            try:detail=json.loads(text)
-            except ValueError:detail=None
-            # Surface the broker code first so agents can classify the failure (INVALID_ARGUMENT: ...).
-            if isinstance(detail,dict) and isinstance(detail.get('error'),str):
-                code=detail.get('code')
-                text=detail['error'] if not isinstance(code,str) or detail['error'].startswith(code+':') else code+': '+detail['error']
-            raise RuntimeError(text)
-        return json.loads(body)
-    except (OSError,http.client.HTTPException):
-        connection.close();cache.pop(key,None)
-        raise
+    req_path=parts.path.rstrip('/')+path
+    headers={'Authorization':'Bearer '+token,'Content-Type':'application/json'}
+    for attempt in range(2):
+        entry=cache.get(key)
+        reused=bool(entry and time.monotonic()-entry[1]<25)
+        connection=entry[0] if reused else None
+        if entry and connection is None:
+            try: entry[0].close()
+            except OSError: pass
+        if connection is None:
+            cls=http.client.HTTPSConnection if parts.scheme=='https' else http.client.HTTPConnection
+            connection=cls(parts.hostname,parts.port,timeout=timeout)
+        connection.timeout=timeout
+        try:
+            if connection.sock is None:
+                connection.connect()
+            if connection.sock:
+                connection.sock.settimeout(timeout)
+                try: connection.sock.setsockopt(socket.IPPROTO_TCP,socket.TCP_NODELAY,1)
+                except OSError: pass
+            connection.request('POST',req_path,body=payload,headers=headers)
+            response=connection.getresponse();body=response.read()
+            cache[key]=(connection,time.monotonic())
+            if response.status>=400:
+                text=body.decode()
+                try:detail=json.loads(text)
+                except ValueError:detail=None
+                # Surface the broker code first so agents can classify the failure (INVALID_ARGUMENT: ...).
+                if isinstance(detail,dict) and isinstance(detail.get('error'),str):
+                    code=detail.get('code')
+                    text=detail['error'] if not isinstance(code,str) or detail['error'].startswith(code+':') else code+': '+detail['error']
+                raise RuntimeError(text)
+            return json.loads(body)
+        except (OSError,http.client.HTTPException):
+            connection.close();cache.pop(key,None)
+            if reused and attempt == 0 and _can_retry_stale_keepalive(path, data):
+                continue
+            raise
 
 
 _http_connections=threading.local()
@@ -672,6 +691,8 @@ def run_command(url, token, device, op, args, timeout=40, request=None, action_i
 
 
 def main():
+    import argparse
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--url", default="http://127.0.0.1:8766")
     parser.add_argument("--token-file", default=str(ROOT / "state/token"))

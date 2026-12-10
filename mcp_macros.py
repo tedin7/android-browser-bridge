@@ -1,5 +1,4 @@
 """Compound 1-turn browser macros built from fixed operations only."""
-from concurrent.futures import ThreadPoolExecutor
 import hashlib
 from response_policy import prepare_arguments, project_response
 
@@ -226,6 +225,10 @@ def _macro_read_tabs(url, token, device, args, execute_command, _observations):
 
     if not tab_ids:
         return {"tabs": []}
+    if len(tab_ids) == 1:
+        return {"tabs": [_read_one(tab_ids[0])]}
+    from concurrent.futures import ThreadPoolExecutor
+
     with ThreadPoolExecutor(max_workers=4) as pool:
         summaries = list(pool.map(_read_one, tab_ids))
     return {"tabs": summaries}
