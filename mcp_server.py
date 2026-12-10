@@ -323,6 +323,12 @@ def _run_select_with_recovery(core, dispatch, send_values, *, auto_scroll):
         return {'values': [str(wanted)], 'ariaFallback': True}, {'recovery': 'aria_select'}
 
 
+def execute_navigation(dispatch, op, values):
+    from browser_navigation import execute_navigation as _execute_navigation
+
+    return _execute_navigation(dispatch, op, values)
+
+
 def execute_browser_command(url, token, device, operation, arguments):
     with COMMAND_ORDER.enter(device, operation, arguments):
         def dispatch(op, values):
@@ -350,8 +356,6 @@ def execute_browser_command(url, token, device, operation, arguments):
                 raise error
         def core(op, values):
             if op in NAVIGATION_OPERATIONS and values.get('waitUntil') == 'complete':
-                from browser_navigation import execute_navigation
-
                 return execute_navigation(dispatch, op, values)
             return dispatch(op, values)
         def execute(op, values):
@@ -397,7 +401,14 @@ def execute_browser_command(url, token, device, operation, arguments):
                 result = core(op, send_values)
             if wait:
                 pw = _page_wait()
-                if isinstance(result, dict) and isinstance(result.get('pageSettle'), dict):
+                click_dom_settled = (
+                    op == 'click'
+                    and bool(send_values.get('waitForSettle'))
+                    and isinstance(result, dict)
+                    and result.get('effect') in ('dom_changed', 'target_state_changed')
+                    and (recovery or {}).get('recovery') != 'followed_href'
+                )
+                if isinstance(result, dict) and (isinstance(result.get('pageSettle'), dict) or click_dom_settled):
                     if op == 'click' and recovery is not None:
                         result = pw.annotate(result, autoRecovery=recovery)
                 else:

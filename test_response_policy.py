@@ -241,6 +241,21 @@ class ResponsePolicyTests(unittest.TestCase):
             self.assertEqual(settle_mock.call_args.kwargs['repeats'], 1)
             self.assertTrue(settle_mock.call_args.kwargs['need_ready'])
 
+    def test_mcp_click_with_dom_changed_skips_redundant_settle_but_navigation_and_no_change_still_settle(self):
+        import mcp_server
+        with patch('mcp_server.run_command', return_value={'ok': True, 'effect': 'dom_changed'}) as dispatch, \
+             patch('mcp_server.page_wait.settle') as settle_mock:
+            res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev1', 'click', {'tabId': 1, 'selector': '#publish-btn'})
+            self.assertEqual(res['effect'], 'dom_changed')
+            settle_mock.assert_not_called()
+            self.assertEqual(dispatch.call_count, 1)
+        for effect in ('no_visible_change', 'navigation'):
+            with patch('mcp_server.run_command', return_value={'ok': True, 'effect': effect}), \
+                 patch('mcp_server.page_wait.settle', return_value={'stable': True, 'elements': 2, 'waitedMs': 80}) as settle_mock:
+                res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev1', 'click', {'tabId': 1, 'selector': '#open-modal'})
+                settle_mock.assert_called_once()
+                self.assertTrue(res['pageSettle']['stable'])
+
     def test_compact_strips_tracking_params_and_redundant_element_defaults(self):
         raw = {
             **fixture(),
