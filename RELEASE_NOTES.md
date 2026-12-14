@@ -1,3 +1,14 @@
+## 1.0.6 — Show HN pre-launch hardening, smart dispatch, ref-keyed deltas, and AMO preparation
+
+- **Unified release alignment (`1.0.6`):** Aligns the WebExtension manifest, Python MCP broker (`android-browser-mcp.pyz`), and release documentation on `1.0.6`, alongside the optional Android Companion `0.2.6-experimental`.
+- **`browser_macro` & smart dispatch/recovery:** Adds high-level multi-step macro execution and resilient action dispatch with automatic `NOT_VISIBLE` navigation menu recovery, native ARIA `check` / `select` handling, and automatic `scrollIntoView` before interaction.
+- **Ref-keyed `elementsDelta` & compact payloads:** Introduces ref-keyed incremental DOM diffs (`elementsDelta`) and tighter default payload shaping to cut token usage across multi-turn agent loops without losing element identity.
+- **Xray React `_valueTracker` & closed Shadow DOM handling:** Improves form-filling compatibility on React-controlled inputs across Firefox Xray wrappers via `_valueTracker` synchronization and adds safer handling/reporting around closed Shadow DOM boundaries.
+- **Faster page settle & startup:** Combines `webRequest` activity tracking with double-`requestAnimationFrame` (`rAF`) settle detection, skips redundant settle polls when `dom_changed` already confirms mutation, and uses lazy startup / fast-path dispatch to reduce round-trip latency.
+- **UDS tunnel hardening & local secret isolation:** Hardens Unix Domain Socket (UDS) broker transport and preserves `secret_fill` local credential resolution so secrets stay out of model context.
+- **WebMCP, MCP Tasks & MCP Apps:** Ships opt-in WebMCP page tool adapters, polling MCP Tasks (`browser_task`) with private result recovery, and bundled MCP Apps task status resources.
+- **Mozilla AMO `web-ext lint` preparation:** Cleans manifest metadata, data-collection declarations, and packaging checks (`web-ext lint` clean) in preparation for Mozilla Add-ons signing and review.
+
 ## Attesa del caricamento, clic su voci nascoste, `browser_goal` (T-6510)
 
 - `navigate`, `open` e `click` aspettano che il numero di elementi visibili sia stabile (2 letture a 0,4 s, massimo 6 s).

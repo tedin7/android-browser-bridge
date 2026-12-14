@@ -2,25 +2,42 @@
 
 ## Stato attuale
 
-Il repository contiene il sorgente e un pacchetto **non firmato**, per test.
-Non c'è ancora una pubblicazione su Mozilla Add-ons. Le versioni precedenti sono state verificate su Firefox Android reale.
-La verifica specifica della nuova versione 0.3.1 è descritta in [VALIDATION.md](VALIDATION.md).
+Il pacchetto `v1.0.6` supera `web-ext lint` ed è predisposto per la firma e la
+revisione su Mozilla Add-ons (AMO). Finché l'artifact firmato su AMO non viene
+pubblicato, l'XPI nella release GitHub resta non firmato e non può essere
+installato direttamente su Firefox stabile per Android.
 
-**Download diretto dell'estensione di sviluppo:**
-https://github.com/tedin7/android-browser-bridge/releases/download/v0.3.1-dev/android-browser-bridge.xpi
+**Download diretto dell'estensione (`v1.0.6`):**
+https://github.com/tedin7/android-browser-bridge/releases/download/v1.0.6/android-browser-bridge.xpi
 
-**Release con pacchetto MCP e sorgenti:**
-https://github.com/tedin7/android-browser-bridge/releases/tag/v0.3.1-dev
+**Release `v1.0.6` con pacchetto MCP e sorgenti:**
+https://github.com/tedin7/android-browser-bridge/releases/tag/v1.0.6
 
-Versioni minime: Firefox desktop 140, Firefox Android 142. Il manifest ora
-dichiara i tipi di dati trasferiti e la pagina di configurazione spiega il
-consenso al controllo. La privacy policy è [PRIVACY.md](../PRIVACY.md).
+Versioni minime: Firefox desktop 140, Firefox Android 142. Il manifest dichiara i
+tipi di dati trasferiti e la pagina di configurazione spiega il consenso al
+controllo. La privacy policy è [PRIVACY.md](../PRIVACY.md).
+
+## Opzioni di installazione immediate
+
+1. **Profilo isolato su Firefox desktop (test locale rapido):** Esegui
+   `python3 test_firefox.py` oppure carica `android-browser-bridge.xpi` in un
+   profilo Firefox desktop isolato (via `about:debugging` → *Carica componente
+   aggiuntivo temporaneo*, oppure con `xpinstall.signatures.required=false` su
+   Firefox Developer Edition / Nightly) senza toccare il tuo profilo personale.
+2. **Firefox Nightly per Android (o collezione AMO personalizzata):** Segui i
+   passaggi nella sezione *Prova con Firefox Nightly* qui sotto per installare
+   l'XPI su dispositivo Android reale in attesa della firma AMO.
+3. **Installazione dallo store Mozilla Add-ons (quando pubblicata):** Una volta
+   completata la firma e la pubblicazione su AMO, l'utente potrà installare
+   l'estensione direttamente da Firefox stabile per Android con un clic, senza
+   Nightly né modifiche a `about:config`.
 
 ## Installazione facile dallo store Mozilla Add-ons
 
-**Scheda di questa estensione nello store: non ancora pubblicata.** Non c'è
-quindi un URL AMO installabile da fornire per Browser Bridge in questa release.
-Il download GitHub qui sopra è una build di sviluppo, non la scheda dello store.
+**Scheda di questa estensione nello store: in preparazione / revisione AMO.** Non
+c'è ancora un URL AMO pubblico da fornire per Browser Bridge in questa release.
+Il download GitHub qui sopra è il pacchetto `v1.0.6` pre-firma, non la scheda
+dello store.
 
 Quando sarà pubblicata e dichiarata compatibile con Android, l'utente dovrà
 aprire il suo link AMO in Firefox Android, premere Aggiungi a Firefox e accettare
@@ -37,7 +54,7 @@ nel processo di build.
 ## Prova con Firefox Nightly
 
 1. Installa Firefox Nightly per Android da una fonte Mozilla ufficiale.
-2. Scarica `android-browser-bridge.xpi` dalla release GitHub del progetto.
+2. Scarica `android-browser-bridge.xpi` dalla release GitHub `v1.0.6` del progetto.
 3. Per testare questo XPI non firmato, apri `about:config` in Nightly e imposta
    `xpinstall.signatures.required` a `false`, se necessario per la tua versione.
 4. Apri Impostazioni → Informazioni su Firefox; tocca il logo cinque volte.
@@ -68,7 +85,7 @@ essere annullata dalla revoca.
 Funziona sulle pagine HTTP(S), nei limiti dei permessi Firefox. Non controlla
 le altre app Android, l'interfaccia del browser o le pagine interne protette.
 Gli iframe HTTP(S) accessibili possono essere indirizzati tramite frameId;
-gli shadow root chiusi non sono gestiti. Alcuni
+gli shadow root chiusi non sono gestiti direttamente. Alcuni
 siti richiedono gesti reali dell'utente e possono rifiutare clic sintetici.
 
 Android può sospendere Firefox in background o a schermo bloccato: riaprilo
@@ -78,9 +95,10 @@ per riprendere. Non è garantita l'operatività continua 24/7.
 
 Prima della firma: eseguire test reali su Android, definire la privacy policy
 e la dichiarazione dei dati trasferiti, verificare i requisiti AMO correnti.
-Creare un pacchetto con `python3 build.py`, poi sottoporlo a Mozilla AMO come
-listed o unlisted. Distribuire l'XPI firmato risultante, non rinominare l'XPI
-non firmato come se fosse stato approvato. Non pubblicare token o credenziali.
+Creare un pacchetto con `python3 build.py` (verificando `web-ext lint`), poi
+sottoporlo a Mozilla AMO come listed o unlisted. Distribuire l'XPI firmato
+risultante, non rinominare l'XPI non firmato come se fosse stato approvato. Non
+pubblicare token o credenziali.
 
 Per la pubblicazione dallo store: accedi a
 https://addons.mozilla.org/developers/addon/submit/distribution,
@@ -104,8 +122,9 @@ Se una scheda aperta prima dell’aggiornamento non risponde, ricaricala.
 
 L’estensione 0.2.1 con MCP 0.2.2 ha superato sul tablet Android tutte le 30
 operazioni, incluse pagine in parallelo, ricerca dei controlli e screenshot.
-L’aggiornamento MCP 0.2.2 avviene sul Linux e non richiede reinstallare l’estensione
-0.2.1. Vedi [VALIDATION.md](VALIDATION.md) per risultati e limiti verificati.
+L’aggiornamento MCP avviene sul Linux e non richiede reinstallare l’estensione
+quando cambiano solo i componenti server. Vedi [VALIDATION.md](VALIDATION.md) per
+risultati e limiti verificati.
 
 
 ## Pagina di prova persistente

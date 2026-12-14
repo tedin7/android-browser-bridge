@@ -3,8 +3,11 @@
 Browser Bridge has no central account or relay service. Each person runs their
 own broker; one extension can connect to up to sixteen independent servers.
 
-1. Install the development extension from the [release](https://github.com/tedin7/android-browser-bridge/releases/tag/v0.3.1-dev).
-   It is currently unsigned; follow the [Firefox development guide](FIREFOX.md).
+1. Download the `v1.0.6` extension from the [release](https://github.com/tedin7/android-browser-bridge/releases/tag/v1.0.6)
+   (or build locally with `python3 build.py`). The XPI is `web-ext lint` clean and
+   prepared for Mozilla AMO signing; until the signed AMO listing is published,
+   use an isolated desktop Firefox profile or Firefox Nightly for Android as
+   described in the [Firefox installation guide](FIREFOX.md).
 2. Give your Linux assistant the repository URL and ask it to follow
    [INSTALL_WITH_LLM.md](INSTALL_WITH_LLM.md). In Codex, `python3 install.py --codex`
    installs and registers the client and browser instructions.
@@ -27,7 +30,7 @@ removes its local credential; `browser_revoke` invalidates it at the server too.
 An action already started may still complete. An unreachable server does not
 block the other connections. If Android suspends Firefox, reopen it.
 
-Upgrade the extension to 0.3.1 for the new interface and independent servers.
-The existing single-server pairing is preserved. This build has been tested on
-real desktop Firefox; see [VALIDATION.md](VALIDATION.md) for the separate Android
-and remote-host evidence. Store publication and signing remain pending.
+Upgrading to `1.0.6` preserves existing server pairings. This build has been
+verified on real desktop Firefox and scoped Android runs; see
+[VALIDATION.md](VALIDATION.md) for measured evidence. Mozilla AMO signing/store
+publication remains in review/preparation.
