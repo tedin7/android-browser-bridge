@@ -6,9 +6,9 @@
 
 Ogni utente esegue il proprio broker Python leggero sul proprio server o PC Linux e abbina il browser con un codice monouso di consenso esplicito (`BB1.…`). Il traffico viaggia direttamente tra Firefox su Android e gli endpoint Linux autorizzati. Fino a 16 server indipendenti possono collegarsi contemporaneamente allo stesso Firefox, ciascuno con la propria scheda di stato, pausa individuale e revoca.
 
-![Interfaccia di connessione Browser Bridge](docs/images/connections-desktop.png)
+![Interfaccia di connessione Browser Bridge](docs/images/connections-desktop-it.png)
 
-*Interfaccia reale dell'estensione renderizzata con voci dimostrative, non dati utente. [Anteprima mobile](docs/images/connections-mobile.png).*
+*Interfaccia reale dell'estensione renderizzata con voci dimostrative, non dati utente. [Anteprima mobile](docs/images/connections-mobile-it.png).*
 
 ---
 
