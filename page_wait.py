@@ -41,6 +41,7 @@ def visible_elements(page):
         if isinstance(element, dict) and element.get('visible', True) is not False and element.get('enabled', True) and element.get('ref'):
             name = element.get('accessibleName') or element.get('text') or element.get('placeholder') or ''
             result.append({'ref': element['ref'], 'tag': element.get('tag', ''), 'type': element.get('type', ''),
+                           'role': str(element.get('role') or ''),
                            'name': str(name).strip()[:60], 'href': str(element.get('href') or '')[:200]})
     return result
 
@@ -244,11 +245,11 @@ def aria_select_recovery(run, dispatch, values):
             raise
         target = _target_args(values)
         dispatch('click', {**_tab(values), **target, 'waitForSettle': True})
-        located = _locate_elements(dispatch('locate', {**_tab(values), 'role': 'option', 'name': str(wanted)}))
-        match = located[0] if located else _find_option_case_insensitive(
-            _locate_elements(dispatch('locate', {**_tab(values), 'role': 'option'})),
-            wanted,
-        )
+        all_opts = _locate_elements(dispatch('locate', {**_tab(values), 'role': 'option', 'maxElements': 50}))
+        match = _find_option_case_insensitive(all_opts, wanted)
+        if not isinstance(match, dict):
+            located = _locate_elements(dispatch('locate', {**_tab(values), 'role': 'option', 'name': str(wanted)}))
+            match = located[0] if located else None
         if not isinstance(match, dict):
             raise
         option_target = {'ref': match['ref']} if match.get('ref') else ({'selector': match['selector']} if match.get('selector') else None)
