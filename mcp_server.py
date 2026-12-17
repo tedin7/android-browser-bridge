@@ -170,6 +170,7 @@ def run_step(url,token,device,plan):
 
 
 _SCROLL_RECOVERY_OPS = frozenset({'click', 'double_click', 'fill', 'type', 'clear', 'check', 'select'})
+_STALE_RECOVERY_OPS = _SCROLL_RECOVERY_OPS | frozenset({'inspect', 'focus', 'hover'})
 _RECOVERY_TARGET_KEYS = ('ref', 'selector', 'role', 'name', 'label', 'testId', 'textQuery', 'exact')
 _UNSUPPORTED_WAIT_FOR_SETTLE = set()
 _SETTLE_REPEATS_CACHE = {}
@@ -474,7 +475,7 @@ def execute_browser_command(url, token, device, operation, arguments):
             except RuntimeError as error:
                 if (
                     'package' not in send_values
-                    and op in _SCROLL_RECOVERY_OPS
+                    and op in _STALE_RECOVERY_OPS
                     and 'STALE_REFERENCE' in str(error)
                     and send_values.get('ref')
                 ):
@@ -498,7 +499,12 @@ def execute_browser_command(url, token, device, operation, arguments):
                     and result.get('effect') in ('dom_changed', 'target_state_changed')
                     and (recovery or {}).get('recovery') != 'followed_href'
                 )
-                if isinstance(result, dict) and (isinstance(result.get('pageSettle'), dict) or click_dom_settled):
+                ext_settled = (
+                    isinstance(result, dict)
+                    and isinstance(result.get('pageSettle'), dict)
+                    and result['pageSettle'].get('stable') is True
+                )
+                if ext_settled or click_dom_settled:
                     if op == 'click' and recovery is not None:
                         result = pw.annotate(result, autoRecovery=recovery)
                 else:

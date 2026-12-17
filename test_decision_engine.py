@@ -676,6 +676,33 @@ class StaleRefAndFusedMacroSafetyTests(unittest.TestCase):
         self.assertEqual([op for op, _ in calls], ['batch', 'scroll', 'batch'])
         self.assertEqual(res['results'][1]['result']['autoRecovery']['recovery'], 'scrolled_into_view')
 
+    def test_inspect_stale_ref_recovers_and_unstable_nav_pageSettle_runs_settle(self):
+        action_cache.REF_INDEX.remember('dev', 4, {'url': 'https://app.test/x', 'documentId': 'd4', 'elements': [_el('r_old', 'Upload logo', role='button')]})
+        seen_ops = []
+
+        def fake_run(url, token, device, op, values, **kw):
+            seen_ops.append(op)
+            if op == 'inspect' and values.get('ref') == 'r_old':
+                raise RuntimeError('STALE_REFERENCE: changed')
+            if op == 'locate':
+                return {'url': 'https://app.test/x', 'documentId': 'd4', 'elements': [_el('r_new', 'Upload logo', role='button')]}
+            if op == 'inspect' and values.get('ref') == 'r_new':
+                return {'ref': 'r_new', 'tag': 'button', 'visible': True}
+            if op == 'navigate':
+                return {'id': 4, 'pageSettle': {'stable': False, 'waitedMs': 35, 'navigating': True}}
+            if op == 'read':
+                return {'readyState': 'complete', 'url': 'https://app.test/y', 'elements': [_el('e1', 'Loaded')]}
+            raise AssertionError((op, values))
+
+        with patch('mcp_server.run_command', side_effect=fake_run), patch('page_wait.time.sleep', return_value=None):
+            res_insp = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev', 'inspect', {'tabId': 4, 'ref': 'r_old'})
+            self.assertEqual(res_insp['ref'], 'r_new')
+            self.assertEqual(res_insp['autoRecovery']['recovery'], 'stale_ref_relocated')
+
+            res_nav = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev', 'navigate', {'tabId': 4, 'url': 'https://app.test/y'})
+            self.assertTrue(res_nav['pageSettle']['stable'])
+            self.assertIn('read', seen_ops)
+
 
 if __name__ == '__main__':
     unittest.main()
