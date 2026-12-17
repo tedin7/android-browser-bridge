@@ -11,21 +11,50 @@ Fast Control Plane Architecture:
 
 Preserves 100% backwards compatibility with legacy `jev` mock objects (`yes_probability`/`choose`).
 """
+import inspect
+import re
 import time
 import action_cache
 import decision_engine
 import jev_client
-from page_wait import read_page, visible_elements
+from page_wait import is_hidden_error, read_page, visible_elements
+
+_VALIDATION_ERR_RE = re.compile(
+    r'\b(is required|field is required|required field|invalid value|please enter a valid|must be a valid|validation error|campo obbligatorio|non valido)\b',
+    re.I,
+)
+
+
+def _accepts_completed_steps(fn):
+    try:
+        params = inspect.signature(fn).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.name == 'completed_steps' or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _has_new_validation_error(before_text, after_text):
+    after_s = str(after_text or '')
+    if not after_s:
+        return False
+    after_hits = {m.group(0).lower() for m in _VALIDATION_ERR_RE.finditer(after_s)}
+    if not after_hits:
+        return False
+    before_hits = {m.group(0).lower() for m in _VALIDATION_ERR_RE.finditer(str(before_text or ''))}
+    return bool(after_hits - before_hits)
 
 CHUNK = 30
 PICK_MIN = 0.7
+GREY_PICK_MIN = 0.85
 BLOCKER_MIN = 0.75
 BLOCKER_PROB_MIN = 0.75
 FIELD_PICK_MIN = 0.65
 ARRIVED_YES = 0.8
+ARRIVED_CONTINUE_MAX = 0.65
 ARRIVED_NO = 0.2
 MAX_STEPS = 7
 MAX_BLOCKER_DISMISSALS = 2
+MAX_HIDDEN_RETRIES = 2
 HANDOVER_LIMIT = 30
 SUPPORTS_FIELDS = True
 
@@ -41,14 +70,50 @@ def _is_navigating_link(el):
     return str(el.get('tag') or '').lower() == 'a' and bool(href) and not href.startswith('#') and not href.lower().startswith('javascript:')
 
 
-def _read_after_click(dispatch, tab, *, before_url=None, expect_nav=False, elements=240):
-    """Read post-click page, tolerating transient navigation unload and waiting briefly if a link click is still navigating."""
-    deadline = time.monotonic() + 1.5
+def _looks_loading(page, cur_els):
+    if page.get('readyState') and page.get('readyState') != 'complete':
+        return True
+    if len(cur_els) <= 3:
+        text = str(page.get('text') or '').strip().lower()
+        if not text or len(text) < 40 or 'loading' in text[:60]:
+            return True
+    return False
+
+
+def _read_after_click(dispatch, tab, *, before_url=None, before_keys=None, before_text=None,
+                      expect_nav=False, elements=240, max_wait=2.0):
+    """Read post-click page, tolerating transient unload and waiting briefly for SPA route/panel hydration."""
+    start = time.monotonic()
+    deadline = start + max_wait
+    same_url_deadline = start + min(0.35, max_wait)
     last_err = None
     while True:
         try:
             page = read_page(dispatch, tab, elements=elements, text=True)
-            if expect_nav and before_url and page.get('url') == before_url and time.monotonic() < deadline:
+            cur_url = page.get('url')
+            cur_els = visible_elements(page)
+            cur_keys = {_key(e) for e in cur_els}
+            cur_text = (page.get('text') or '')[:300]
+            has_browser_meta = 'readyState' in page
+            now = time.monotonic()
+            # 1) Expected navigation has not changed URL or DOM yet (only poll real browser pages with readyState)
+            if has_browser_meta and expect_nav and before_url and cur_url == before_url and now < deadline:
+                dom_changed = (before_keys is not None and cur_keys != before_keys) or (before_text is not None and cur_text != before_text)
+                if not dom_changed:
+                    time.sleep(0.15)
+                    continue
+            # 2) SPA pushState changed URL immediately, but new route is still hydrating/rendering skeleton
+            if has_browser_meta and before_url and cur_url and cur_url != before_url and _looks_loading(page, cur_els) and now < deadline:
+                time.sleep(0.15)
+                continue
+            # 3) Same-URL React button/panel click: short bounded grace window (<=0.35s) if DOM/text hasn't updated yet
+            if (
+                has_browser_meta
+                and before_url and cur_url == before_url
+                and before_keys is not None and cur_keys == before_keys
+                and (before_text is None or cur_text == before_text)
+                and now < same_url_deadline
+            ):
                 time.sleep(0.15)
                 continue
             return page
@@ -241,13 +306,17 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
     visual_fallback = bool(args.get('visualFallback', False))
     explicit_private = args.get('private') if 'private' in args else None
     requested_provider = args.get('provider')
-    stop_after_fill = bool(args.get('stopAfterFill', False))
+    # When caller supplies `fields`, stop cleanly after filling (+ optional submit) by default
+    # so we never loop back into clicking inputs on the form we just submitted.
+    # Callers running a multi-page flow after login/submit can pass `stopAfterFill: False`.
+    stop_after_fill = bool(args.get('stopAfterFill', True))
     cache_scope = str(args.get('device') or '')
 
     has_engine = False if requested_provider == 'local' else bool(engine.available())
-    path, tried, new_keys, steps = [], set(), set(), 0
+    path, tried, tried_refs, new_keys, steps = [], set(), set(), set(), 0
     pending_cache_hops = []  # (from_url, to_url, element) committed ONLY when journey reaches `arrived`.
     blocker_dismissals = 0
+    hidden_retries = 0
     skip_check = bool(args.get('skipArrivalCheck'))
     cached_page = None
     last_provider = None
@@ -257,7 +326,7 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
         page = cached_page if cached_page is not None else read_page(dispatch, tab, elements=240, text=True)
         cached_page = None
         all_visible = visible_elements(page)
-        elements = [e for e in all_visible if _key(e) not in tried]
+        elements = [e for e in all_visible if _key(e) not in tried and e['ref'] not in tried_refs]
         new = [e for e in elements if _key(e) in new_keys]
         base = {'tabId': args['tabId'], 'url': page.get('url'), 'title': page.get('title'), 'steps': steps, 'path': path}
         if last_provider:
@@ -278,12 +347,14 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                     'nextSteps': ['Decide from elements/textStart: click one with browser_command, or call browser_goal again. '
                                   'Pass skipArrivalCheck:true if the goal is clearly not reached yet.'], **extra}
 
-        def finish_arrived(prob, cur_page=None):
+        def finish_arrived(prob, cur_page=None, include_text=False):
             p = page if cur_page is None else cur_page
             if act_cache is not None:
                 for hop_from, hop_to, hop_el in pending_cache_hops:
                     act_cache.put(hop_from, goal, hop_el, expect_url_change=True, dest_url=hop_to, scope=cache_scope)
             res = {**_base_for(p), 'state': 'arrived', 'probability': round(prob, 2)}
+            if include_text and explicit_private is not True and not was_sensitive:
+                res['textStart'] = (p.get('text') or '')[:300]
             if extract_prompt and hasattr(engine, 'extract_answer'):
                 priv = True if (explicit_private is True or was_sensitive) else explicit_private
                 res['extracted'] = engine.extract_answer(extract_prompt, p, private=priv)
@@ -295,18 +366,41 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
             cached_idx = act_cache.get(page.get('url') or '', goal, elements, scope=cache_scope)
             if cached_idx is not None:
                 chosen = elements[cached_idx]
-                steps += 1
                 before_url = page.get('url')
+                before_keys = {_key(e) for e in all_visible}
+                before_text = (page.get('text') or '')[:300]
+                try:
+                    result = run('click', {**tab, 'ref': chosen['ref']})
+                except RuntimeError as click_err:
+                    act_cache.invalidate(before_url or '', goal, scope=cache_scope)
+                    if is_hidden_error(click_err):
+                        tried_refs.add(chosen['ref'])
+                        hidden_retries += 1
+                        if hidden_retries <= MAX_HIDDEN_RETRIES:
+                            cached_page = page
+                            continue
+                        return handover(
+                            'click_not_visible',
+                            failedRef=chosen['ref'],
+                            failedName=chosen['name'],
+                            error=str(click_err),
+                        )
+                    raise
+                steps += 1
                 outcome = {'click': chosen['name'], 'how': 'action_cache', 'probability': 1.0}
-                result = run('click', {**tab, 'ref': chosen['ref']})
                 recovery = result.get('autoRecovery') if isinstance(result, dict) else None
                 if recovery:
                     outcome['recovery'] = recovery['recovery']
                 path.append(outcome)
-                after = _read_after_click(dispatch, tab, before_url=before_url, expect_nav=_is_navigating_link(chosen), elements=240)
+                after = _read_after_click(
+                    dispatch, tab, before_url=before_url, before_keys=before_keys,
+                    before_text=before_text, expect_nav=_is_navigating_link(chosen), elements=240,
+                )
                 cached_page = after
                 if after.get('url') != before_url:
                     new_keys = set()
+                    tried_refs.clear()
+                    hidden_retries = 0
                     skip_check = False
                     continue
                 act_cache.invalidate(before_url or '', goal, scope=cache_scope)
@@ -332,7 +426,7 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
         do_arrival = (not skip_check) and (not fields_pending)
         do_blocker = dismiss_blockers and (blocker_dismissals < MAX_BLOCKER_DISMISSALS)
         try:
-            decision = engine.decide_step(
+            decide_kwargs = dict(
                 goal=goal,
                 page=page,
                 elements=elements,
@@ -344,6 +438,9 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                 private=explicit_private,
                 provider=requested_provider,
             )
+            if path and _accepts_completed_steps(engine.decide_step):
+                decide_kwargs['completed_steps'] = path
+            decision = engine.decide_step(**decide_kwargs)
         except Exception:
             return handover('jev_unavailable')
 
@@ -359,7 +456,23 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
             if arr_p >= ARRIVED_YES:
                 return finish_arrived(arr_p)
             if arr_p > ARRIVED_NO:
-                return handover('arrival_unclear', probability=round(arr_p, 2))
+                # For multi-step goals ("Click A, then click B"), after clicking A the model may score
+                # arrival in the lower grey zone (0.20..0.65) while simultaneously returning a >=0.85
+                # high-confidence next pick in the SAME single-pass response. Continue instead of aborting!
+                sub_idx_chk = decision.get('submenu_index')
+                sub_p_chk = decision.get('submenu_probability', 0.0)
+                pk_idx_chk = decision.get('pick_index')
+                pk_p_chk = decision.get('pick_probability', 0.0)
+                has_strong_next = (
+                    steps < max_steps
+                    and arr_p < ARRIVED_CONTINUE_MAX
+                    and (
+                        (bool(new) and sub_idx_chk is not None and sub_p_chk >= GREY_PICK_MIN and 0 <= sub_idx_chk < len(new))
+                        or (pk_idx_chk is not None and pk_p_chk >= GREY_PICK_MIN and 0 <= pk_idx_chk < len(elements))
+                    )
+                )
+                if not has_strong_next:
+                    return handover('arrival_unclear', probability=round(arr_p, 2))
 
         if steps >= max_steps:
             return handover('step_limit')
@@ -416,6 +529,9 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                         batch_steps.append({'op': 'click', 'args': {'ref': submit_el['ref'], 'waitForSettle': True}})
                 steps += 1
                 before_url = page.get('url')
+                before_keys = {_key(e) for e in all_visible}
+                before_full_text = page.get('text') or ''
+                before_text = before_full_text[:300]
                 batch_res = run('batch', {**tab, 'steps': batch_steps})
                 # Inspect batch result; ONLY recover idempotent field ops on INVALID_TARGET/NOT_VISIBLE — never replay click/submit!
                 if isinstance(batch_res, dict) and batch_res.get('error'):
@@ -444,7 +560,13 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                     fields_pending.pop(fname, None)
                 if not fields_pending:
                     fields_pending = None
-                after = read_page(dispatch, tab, elements=240, text=True)
+                if submit_el is not None:
+                    after = _read_after_click(
+                        dispatch, tab, before_url=before_url, before_keys=before_keys,
+                        before_text=before_text, expect_nav=True, elements=240, max_wait=1.8,
+                    )
+                else:
+                    after = read_page(dispatch, tab, elements=240, text=True)
                 cached_page = after
                 if after.get('url') != before_url:
                     new_keys = set()
@@ -453,7 +575,14 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                 if want_submit and submit_el is None:
                     return handover('submit_not_found', cur_page=after)
                 if not want_submit or stop_after_fill:
-                    return finish_arrived(0.95, cur_page=after)
+                    if (
+                        want_submit
+                        and submit_el is not None
+                        and after.get('url') == before_url
+                        and _has_new_validation_error(before_full_text, after.get('text'))
+                    ):
+                        return handover('form_validation_error', cur_page=after)
+                    return finish_arrived(0.95, cur_page=after, include_text=True)
                 continue
             return handover('unmapped_fields', unmappedFields=unmapped)
 
@@ -487,23 +616,65 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
         if chosen is None:
             return handover('choice_unsure', probability=round(probability, 2))
 
-        steps += 1
         before_url = page.get('url')
         before_keys = {_key(e) for e in all_visible}
+        before_text = (page.get('text') or '')[:300]
+        try:
+            result = run('click', {**tab, 'ref': chosen['ref']})
+        except RuntimeError as click_err:
+            if is_hidden_error(click_err):
+                # Mark only this specific `ref` as untryable so a duplicate visible button (e.g. active
+                # wizard step's "Next" when a collapsed panel's "Next" came first in DOM) can be picked!
+                tried_refs.add(chosen['ref'])
+                hidden_retries += 1
+                if hidden_retries <= MAX_HIDDEN_RETRIES:
+                    has_remaining = any(e['ref'] not in tried_refs and _key(e) not in tried for e in all_visible)
+                    if has_remaining:
+                        cached_page = page
+                        if steps == 0 and args.get('skipArrivalCheck'):
+                            skip_check = True
+                        continue
+                if visual_fallback and hasattr(engine, 'visual_locate'):
+                    vis = _try_visual_click(run, dispatch, tab, goal, page, provider_module=engine)
+                    if vis is not None:
+                        steps += 1
+                        path.append({k: v for k, v in vis.items() if k != 'result'})
+                        after = _read_after_click(
+                            dispatch, tab, before_url=before_url, before_keys=before_keys,
+                            before_text=before_text, expect_nav=False, elements=240,
+                        )
+                        cached_page = after
+                        if after.get('url') != before_url:
+                            new_keys = set()
+                            tried_refs.clear()
+                            hidden_retries = 0
+                        continue
+                return handover(
+                    'click_not_visible',
+                    failedRef=chosen['ref'],
+                    failedName=chosen['name'],
+                    error=str(click_err),
+                )
+            raise
+        steps += 1
         outcome = {'click': chosen['name'], 'how': how, 'probability': round(probability, 2)}
-        result = run('click', {**tab, 'ref': chosen['ref']})
         recovery = result.get('autoRecovery') if isinstance(result, dict) else None
         if recovery:
             outcome['recovery'] = recovery['recovery']
         path.append(outcome)
 
         # Reuse post-click read as next iteration's page (eliminates 50% of broker reads!)
-        after = _read_after_click(dispatch, tab, before_url=before_url, expect_nav=_is_navigating_link(chosen), elements=240)
+        after = _read_after_click(
+            dispatch, tab, before_url=before_url, before_keys=before_keys,
+            before_text=before_text, expect_nav=_is_navigating_link(chosen), elements=240,
+        )
         cached_page = after
         if after.get('url') != before_url:
             if before_url and after.get('url'):
                 pending_cache_hops.append((before_url, after.get('url'), chosen))
             new_keys = set()
+            tried_refs.clear()
+            hidden_retries = 0
         else:
             new_keys = {_key(e) for e in visible_elements(after)} - before_keys
             if not new_keys:

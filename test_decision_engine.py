@@ -267,6 +267,257 @@ class ActionCacheAndGoalTests(unittest.TestCase):
         self.assertEqual(res_ok['url'], 'https://shop.test/done')
         self.assertEqual(res_ok['title'], 'Done')
 
+    def test_batch_form_submit_exits_cleanly_without_reclicking_form_inputs(self):
+        calls = []
+        pages = [
+            {
+                'url': 'https://developer.atlassian.com/console/myapps/a1/manage/distribution',
+                'title': 'Distribution', 'readyState': 'complete', 'text': 'Edit distribution fields',
+                'elements': [
+                    _el('i1', 'Company/Department*', tag='input', role='textbox'),
+                    _el('b1', 'Save changes', tag='button'),
+                ],
+            },
+            {
+                'url': 'https://developer.atlassian.com/console/myapps/a1/manage/distribution',
+                'title': 'Distribution', 'readyState': 'complete', 'text': 'Changes saved. Sharing with anyone.',
+                'elements': [
+                    _el('i1', 'Company/Department*', tag='input', role='textbox'),
+                    _el('b1', 'Save changes', tag='button'),
+                ],
+            },
+        ]
+        st = {'i': 0}
+        def read_fn(op, args): return dict(pages[st['i']])
+        def run_fn(op, values):
+            calls.append(op)
+            if op == 'batch':
+                st['i'] = 1
+                return {'results': [{'op': 'fill', 'result': {'ok': True}}, {'op': 'click', 'result': {'ok': True}}], 'completed': 2}
+            raise AssertionError('Must not loop into extra click after batch submit!')
+
+        class SubmitEngine:
+            def __init__(self, sensitive=True):
+                self.sensitive = sensitive
+            def available(self): return True
+            def decide_step(self, **kw):
+                return {
+                    'provider': 'jev-1.16.0' if self.sensitive else 'gemini-decision-2',
+                    'sensitive': self.sensitive,
+                    'field_picks': {'Company/Department': (0, 0.99)},
+                    'submit_index': 1, 'submit_probability': 0.99,
+                    'pick_index': 0, 'pick_probability': 0.87,
+                }
+
+        # Sensitive page: stops cleanly without re-clicking inputs AND omits textStart
+        res = goal_step.run_goal(
+            run_fn, read_fn,
+            {'tabId': 1, 'goal': 'Fill Company and Save changes', 'fields': {'Company/Department': 'Microfactory'}, 'submit': True},
+            jev=SubmitEngine(sensitive=True), cache=action_cache.ActionCache(),
+        )
+        self.assertEqual(res['state'], 'arrived')
+        self.assertEqual(res['steps'], 1)
+        self.assertEqual(calls, ['batch'])
+        self.assertNotIn('textStart', res)
+
+        # Public page: attaches textStart confirmation for local caller
+        st['i'] = 0
+        calls.clear()
+        res_pub = goal_step.run_goal(
+            run_fn, read_fn,
+            {'tabId': 1, 'goal': 'Fill Company and Save changes', 'fields': {'Company/Department': 'Microfactory'}, 'submit': True},
+            jev=SubmitEngine(sensitive=False), cache=action_cache.ActionCache(),
+        )
+        self.assertEqual(res_pub['state'], 'arrived')
+        self.assertIn('Changes saved', res_pub.get('textStart', ''))
+
+        # New client-side validation error on same URL -> handover('form_validation_error'), NOT false arrived!
+        pages[1] = {**pages[1], 'text': 'Company/Department field is required. Please enter a valid value.'}
+        st['i'] = 0
+        calls.clear()
+        res_val = goal_step.run_goal(
+            run_fn, read_fn,
+            {'tabId': 1, 'goal': 'Fill Company and Save changes', 'fields': {'Company/Department': ''}, 'submit': True},
+            jev=SubmitEngine(sensitive=False), cache=action_cache.ActionCache(),
+        )
+        self.assertEqual(res_val['state'], 'needs_decision')
+        self.assertEqual(res_val['reason'], 'form_validation_error')
+
+    def test_completed_steps_sanitized_for_google_and_forwarded_to_providers(self):
+        sent_google = []
+        sent_jev = []
+        steps_history = [
+            {'click': 'Profile alice@example.com'},
+            {'filled': ['Password', 'Company'], 'submit': 'Save https://app.test/x?token=secret'},
+        ]
+
+        def fake_post(url, key, payload, **kw):
+            sent_google.append(payload)
+            return {'answers': {'arrived': {'noul': 0.1}, 'pick': {'choice': 'e0', 'probabilities': {'e0': 0.95}}}, 'usage': {'total_input_tokens': 80}}
+
+        def fake_jev_ask(state, questions, **kw):
+            sent_jev.append(state)
+            return {'model': 'jev-1.16.0', 'answers': {'arrived': {'noul': 0.1}, 'pick': {'choice': 'e0', 'probabilities': {'e0': 0.95}}}, 'usage': {'input_tokens': 80}}
+
+        with patch.object(decision_engine, 'resolve_google_key', return_value='gkey'), \
+             patch.object(decision_engine, 'jev_available', return_value=False), \
+             patch.object(decision_engine, '_post_google_json', side_effect=fake_post):
+            decision_engine.decide_step(
+                goal='click Next',
+                page={'url': 'https://docs.example.org/step2', 'title': 'Step 2', 'text': 'Next'},
+                elements=[_el('e1', 'Next', tag='button')],
+                completed_steps=steps_history,
+            )
+        self.assertEqual(len(sent_google), 1)
+        g_input = sent_google[0]['input']
+        self.assertIn('Already completed in this run:', g_input)
+        self.assertNotIn('alice@example.com', g_input)
+        self.assertNotIn('Password', g_input)
+        self.assertNotIn('token=secret', g_input)
+        self.assertIn('[email]', g_input)
+        self.assertIn('[redacted]', g_input)
+
+        with patch.object(decision_engine, 'google_available', return_value=False), \
+             patch.object(decision_engine, 'jev_available', return_value=True), \
+             patch.object(jev_client, 'ask', side_effect=fake_jev_ask):
+            decision_engine.decide_step(
+                goal='click Next',
+                page={'url': 'https://developer.atlassian.com/console/myapps/1', 'title': 'App', 'text': 'x'},
+                elements=[_el('e1', 'Distribution', tag='a')],
+                completed_steps=[{'click': 'Microfactory Studio'}],
+            )
+        self.assertEqual(sent_jev[0].get('already_completed_steps'), ['clicked "Microfactory Studio"'])
+
+    def test_multistep_goal_continues_through_mid_journey_grey_arrival_when_next_pick_is_confident(self):
+        pages = [
+            {'url': 'https://app.test/a1', 'title': 'App', 'text': 'Overview', 'elements': [_el('e1', 'Distribution', tag='a', href='/a1/dist')]},
+            {'url': 'https://app.test/a1/dist', 'title': 'Dist', 'text': 'Controls', 'elements': [_el('e2', 'Edit', tag='button')]},
+            {'url': 'https://app.test/a1/dist', 'title': 'Dist', 'text': 'Editing enabled', 'elements': [_el('e3', 'Save changes', tag='button')]},
+        ]
+        st = {'i': 0}
+        clicks = []
+        seen_completed = []
+        def read_fn(op, args): return dict(pages[st['i']])
+        def run_fn(op, values):
+            clicks.append(values['ref'])
+            st['i'] = min(st['i'] + 1, len(pages) - 1)
+            return {'ok': True}
+
+        answers = [
+            {'provider': 'jev-1.16.0', 'arrived': 0.05, 'pick_index': 0, 'pick_probability': 0.99},
+            # Mid-journey grey-zone arrived=0.40, BUT strong next pick=0.98 -> MUST continue to click Edit!
+            {'provider': 'jev-1.16.0', 'arrived': 0.40, 'pick_index': 0, 'pick_probability': 0.98},
+            {'provider': 'jev-1.16.0', 'arrived': 0.95},
+        ]
+        class MultiEngine:
+            def available(self): return True
+            def decide_step(self, **kw):
+                seen_completed.append(list(kw.get('completed_steps') or []))
+                return answers.pop(0)
+
+        res = goal_step.run_goal(
+            run_fn, read_fn,
+            {'tabId': 1, 'goal': 'Click Distribution, then click Edit', 'maxSteps': 4},
+            jev=MultiEngine(), cache=action_cache.ActionCache(),
+        )
+        self.assertEqual(res['state'], 'arrived')
+        self.assertEqual(clicks, ['e1', 'e2'])
+        self.assertEqual(seen_completed[0], [])
+        self.assertEqual(seen_completed[1][0]['click'], 'Distribution')
+
+        # Near-arrival grey zone (>=0.65) must still hand over conservatively without over-clicking
+        st['i'] = 1
+        clicks.clear()
+        class NearArrivedEngine:
+            def available(self): return True
+            def decide_step(self, **kw):
+                return {'provider': 'jev-1.16.0', 'arrived': 0.70, 'pick_index': 0, 'pick_probability': 0.95}
+        res_stop = goal_step.run_goal(
+            run_fn, read_fn,
+            {'tabId': 1, 'goal': 'Open Distribution', 'maxSteps': 4},
+            jev=NearArrivedEngine(), cache=action_cache.ActionCache(),
+        )
+        self.assertEqual(res_stop['reason'], 'arrival_unclear')
+        self.assertEqual(clicks, [])
+
+    def test_not_visible_click_retries_alternate_ref_invalidates_cache_and_hands_over_if_all_hidden(self):
+        pages = [
+            {
+                'url': 'https://marketplace.test/create', 'title': 'Create', 'text': 'Payment model',
+                'elements': [
+                    _el('hidden_next', 'Next', tag='button'),
+                    _el('real_next', 'Next', tag='button'),
+                ],
+            },
+            {
+                'url': 'https://marketplace.test/about', 'title': 'About', 'text': 'About app',
+                'elements': [_el('done', 'Tagline', tag='input')],
+            },
+        ]
+        st = {'i': 0}
+        tried = []
+        def read_fn(op, args): return dict(pages[st['i']])
+        def run_fn(op, values):
+            tried.append(values['ref'])
+            if values['ref'] == 'hidden_next':
+                raise RuntimeError('NOT_VISIBLE: Element does not intersect the rendered viewport')
+            st['i'] = 1
+            return {'ok': True}
+
+        class PickFirstEngine:
+            def available(self): return True
+            def decide_step(self, **kw):
+                if kw['page']['url'].endswith('/about'):
+                    return {'provider': 'gemini-decision-2', 'arrived': 0.96}
+                return {'provider': 'gemini-decision-2', 'arrived': 0.05, 'pick_index': 0, 'pick_probability': 0.95}
+
+        # Seed ActionCache with the hidden ref: NOT_VISIBLE must invalidate cache and recover via real_next!
+        cache = action_cache.ActionCache()
+        cache.put('https://marketplace.test/create', 'Click Next', pages[0]['elements'][0], dest_url='https://marketplace.test/about')
+        res = goal_step.run_goal(
+            run_fn, read_fn,
+            {'tabId': 1, 'goal': 'Click Next', 'skipArrivalCheck': True},
+            jev=PickFirstEngine(), cache=cache,
+        )
+        self.assertEqual(res['state'], 'arrived')
+        self.assertEqual(tried, ['hidden_next', 'real_next'])
+
+        # If every candidate fails NOT_VISIBLE, browser_goal returns structured handover instead of crashing
+        def always_hidden(op, values):
+            raise RuntimeError('NOT_VISIBLE: Element does not intersect the rendered viewport')
+        st['i'] = 0
+        res_handover = goal_step.run_goal(
+            always_hidden, read_fn,
+            {'tabId': 1, 'goal': 'Click Next', 'skipArrivalCheck': True},
+            jev=PickFirstEngine(), cache=action_cache.ActionCache(),
+        )
+        self.assertEqual(res_handover['state'], 'needs_decision')
+        self.assertEqual(res_handover['reason'], 'click_not_visible')
+
+    def test_read_after_click_waits_through_spa_loading_skeleton_and_respects_max_wait(self):
+        reads = [
+            {'url': 'https://app.test/list', 'readyState': 'complete', 'text': 'Loading...', 'elements': []},
+            {'url': 'https://app.test/list', 'readyState': 'complete', 'text': 'My Apps list', 'elements': [_el('a1', 'App 1'), _el('a2', 'App 2'), _el('a3', 'App 3'), _el('a4', 'App 4')]},
+        ]
+        def fake_dispatch(op, args):
+            return reads.pop(0) if len(reads) > 1 else reads[0]
+        with patch('goal_step.time.sleep', return_value=None):
+            page = goal_step._read_after_click(fake_dispatch, {'tabId': 1}, before_url='https://app.test/home', expect_nav=True, max_wait=1.0)
+        self.assertEqual(len(page['elements']), 4)
+
+        # Verify max_wait bound stops polling even if skeleton never finishes loading
+        clock = {'t': 0.0}
+        def fake_mono(): return clock['t']
+        def fake_sleep(dt): clock['t'] += dt
+        skeleton_calls = {'n': 0}
+        def stuck_dispatch(op, args):
+            skeleton_calls['n'] += 1
+            return {'url': 'https://app.test/list', 'readyState': 'complete', 'text': 'Loading...', 'elements': []}
+        with patch('goal_step.time.monotonic', side_effect=fake_mono), patch('goal_step.time.sleep', side_effect=fake_sleep):
+            stuck = goal_step._read_after_click(stuck_dispatch, {'tabId': 1}, before_url='https://app.test/home', expect_nav=True, max_wait=0.5)
+        self.assertEqual(stuck['elements'], [])
+        self.assertLessEqual(skeleton_calls['n'], 6)
+
 
 class StaleRefAndFusedMacroSafetyTests(unittest.TestCase):
     def setUp(self):
