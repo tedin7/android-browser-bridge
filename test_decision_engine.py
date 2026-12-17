@@ -703,6 +703,24 @@ class StaleRefAndFusedMacroSafetyTests(unittest.TestCase):
             self.assertTrue(res_nav['pageSettle']['stable'])
             self.assertIn('read', seen_ops)
 
+    def test_batch_inherits_top_level_frameId_into_steps(self):
+        sent = []
+        def fake_run(url, token, device, op, values, **kw):
+            sent.append((op, values))
+            return {'results': [{'op': s['op'], 'result': {'ok': True}} for s in values['steps']], 'completed': len(values['steps'])}
+
+        with patch('mcp_server.run_command', side_effect=fake_run):
+            res = mcp_server.execute_browser_command(
+                'http://127.0.0.1:8766', 'tok', 'dev', 'batch',
+                {'tabId': 1, 'frameId': 173946175568, 'steps': [{'op': 'click', 'args': {'ref': 'e1'}}, {'op': 'read', 'args': {'frameId': 99}}]},
+            )
+        self.assertEqual(res['completed'], 2)
+        op, vals = sent[0]
+        self.assertEqual(op, 'batch')
+        self.assertNotIn('frameId', vals)
+        self.assertEqual(vals['steps'][0]['args']['frameId'], 173946175568)
+        self.assertEqual(vals['steps'][1]['args']['frameId'], 99)
+
 
 if __name__ == '__main__':
     unittest.main()

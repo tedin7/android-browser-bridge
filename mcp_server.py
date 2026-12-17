@@ -303,7 +303,7 @@ def _target_dict(values):
     return {k: values[k] for k in _RECOVERY_TARGET_KEYS if k in values}
 
 
-def _prepare_batch_steps(steps):
+def _prepare_batch_steps(steps, *, default_frame_id=None):
     prepared = []
     last_idx = len(steps) - 1
     for index, step in enumerate(steps):
@@ -311,6 +311,8 @@ def _prepare_batch_steps(steps):
             prepared.append(step)
             continue
         sargs = {k: v for k, v in (step.get('args') or {}).items() if k != 'autoScroll'}
+        if default_frame_id is not None and 'frameId' not in sargs:
+            sargs['frameId'] = default_frame_id
         if step.get('op') in {'navigate', 'open', 'reload'} and index < last_idx:
             if 'waitForSettle' not in sargs and 'waitUntil' not in sargs:
                 sargs['waitForSettle'] = True
@@ -437,8 +439,9 @@ def execute_browser_command(url, token, device, operation, arguments):
             send_values = {k: v for k, v in values.items() if k != 'autoScroll'}
             steps = send_values.get('steps', [])
             if op == 'batch' and isinstance(steps, list) and 'package' not in send_values:
-                steps = _prepare_batch_steps(steps)
-                send_values = {**send_values, 'steps': steps}
+                top_frame_id = send_values.get('frameId')
+                steps = _prepare_batch_steps(steps, default_frame_id=top_frame_id)
+                send_values = {**{k: v for k, v in send_values.items() if k != 'frameId'}, 'steps': steps}
             debatch = (
                 op=='batch' and isinstance(steps,list) and 'package' not in send_values
                 and any(
