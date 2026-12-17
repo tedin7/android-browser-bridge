@@ -41,9 +41,13 @@ def visible_elements(page):
     for element in page.get('elements') or []:
         if isinstance(element, dict) and element.get('visible', True) is not False and element.get('enabled', True) and element.get('ref'):
             name = element.get('accessibleName') or element.get('text') or element.get('placeholder') or ''
-            result.append({'ref': element['ref'], 'tag': element.get('tag', ''), 'type': element.get('type', ''),
-                           'role': str(element.get('role') or ''),
-                           'name': str(name).strip()[:60], 'href': str(element.get('href') or '')[:200]})
+            item = {'ref': element['ref'], 'tag': element.get('tag', ''), 'type': element.get('type', ''),
+                    'role': str(element.get('role') or ''),
+                    'name': str(name).strip()[:60], 'href': str(element.get('href') or '')[:200]}
+            html_name = element.get('name')
+            if isinstance(html_name, str) and html_name.strip():
+                item['htmlName'] = html_name.strip()[:60]
+            result.append(item)
     return result
 
 

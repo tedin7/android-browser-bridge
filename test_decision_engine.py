@@ -775,6 +775,46 @@ class StaleRefAndFusedMacroSafetyTests(unittest.TestCase):
         self.assertEqual(b_calls, ['batch', 'scroll', 'batch'])
         self.assertEqual(bres['results'][0]['result']['autoRecovery']['recovery'], 'scrolled_into_view')
 
+    def test_html_name_disambiguates_radio_groups_zero_tokens_and_richtext_div_uses_focus_type(self):
+        # Exact Atlassian Marketplace step 2196 DOM shape: two Yes/No radio groups + htmlName + div[role=textbox]
+        raw_page = {
+            'url': 'https://marketplace.atlassian.com/manage/apps/1/versions/2/transition',
+            'title': 'Make App Public', 'readyState': 'complete', 'text': 'Transition form',
+            'elements': [
+                {'ref': 'e77', 'tag': 'textarea', 'role': 'textbox', 'type': 'textarea', 'name': 'releaseSummary', 'accessibleName': 'Release summary*', 'visible': True, 'enabled': True},
+                {'ref': 'e80', 'tag': 'div', 'role': 'textbox', 'accessibleName': 'Main content area, start typing to enter text.', 'visible': True, 'enabled': True},
+                {'ref': 'e82', 'tag': 'input', 'role': 'radio', 'type': 'radio', 'name': 'isSupported', 'accessibleName': 'Yes', 'visible': True, 'enabled': True},
+                {'ref': 'e83', 'tag': 'input', 'role': 'radio', 'type': 'radio', 'name': 'isSupported', 'accessibleName': 'No', 'visible': True, 'enabled': True},
+                {'ref': 'e84', 'tag': 'input', 'role': 'textbox', 'type': 'url', 'name': 'documentationUrl', 'accessibleName': 'Documentation*', 'visible': True, 'enabled': True},
+                {'ref': 'e85', 'tag': 'input', 'role': 'radio', 'type': 'radio', 'name': 'bonTermsSupported', 'accessibleName': 'Yes', 'visible': True, 'enabled': True},
+                {'ref': 'e86', 'tag': 'input', 'role': 'radio', 'type': 'radio', 'name': 'bonTermsSupported', 'accessibleName': 'No', 'visible': True, 'enabled': True},
+            ],
+        }
+        vis = goal_step.visible_elements(raw_page)
+        # 1) Exact match via htmlName maps radio groups (True -> Yes, False -> No) + camelCase fields with ZERO remote API calls!
+        with patch.object(decision_engine, '_post_google_json', side_effect=AssertionError('Must not call remote API')):
+            dec = decision_engine.decide_step(
+                goal='Fill form',
+                page=raw_page,
+                elements=vis,
+                check_arrival=False,
+                check_blocker=False,
+                fields={'documentationUrl': 'https://a.test/docs', 'isSupported': True, 'bonTermsSupported': False},
+                submit=False,
+            )
+        self.assertEqual(dec['provider'], 'deterministic')
+        self.assertEqual(vis[dec['field_picks']['documentationUrl'][0]]['ref'], 'e84')
+        self.assertEqual(vis[dec['field_picks']['isSupported'][0]]['ref'], 'e82')
+        self.assertEqual(vis[dec['field_picks']['bonTermsSupported'][0]]['ref'], 'e86')
+        # 2) Rich-text div[role=textbox] description includes [textbox] and emits focus + type steps in batch
+        div_el = vis[1]
+        self.assertIn('div[textbox]', decision_engine._el_desc(div_el))
+        self.assertIn('[name=isSupported]', decision_engine._el_desc(vis[2]))
+        steps = goal_step._field_steps(div_el, 'Release notes body')
+        self.assertEqual(steps, [{'op': 'focus', 'args': {'ref': 'e80'}}, {'op': 'type', 'args': {'ref': 'e80', 'value': 'Release notes body'}}])
+        # Radio selected for False (e86 "No") must still check(checked=True) on the "No" radio button!
+        self.assertEqual(goal_step._field_steps(vis[6], False), [{'op': 'check', 'args': {'ref': 'e86', 'checked': True}}])
+
 
 if __name__ == '__main__':
     unittest.main()

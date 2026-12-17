@@ -168,18 +168,28 @@ def _compact(elements, *, goal=None, limit=HANDOVER_LIMIT):
             for e in chosen]
 
 
-def _field_op_and_args(element, value):
+def _field_steps(element, value):
     tag = str(element.get('tag') or '').lower()
     el_type = str(element.get('type') or '').lower()
     role = str(element.get('role') or '').lower()
     ref = element['ref']
-    if isinstance(value, bool) or el_type in ('checkbox', 'radio') or role in ('checkbox', 'switch', 'radio'):
-        return 'check', {'ref': ref, 'checked': bool(value)}
+    if el_type == 'radio' or role == 'radio':
+        return [{'op': 'check', 'args': {'ref': ref, 'checked': True}}]
+    if isinstance(value, bool) or el_type == 'checkbox' or role in ('checkbox', 'switch'):
+        return [{'op': 'check', 'args': {'ref': ref, 'checked': bool(value)}}]
     if tag == 'select' or role in ('combobox', 'listbox'):
         if isinstance(value, list):
-            return 'select', {'ref': ref, 'values': [str(v) for v in value]}
-        return 'select', {'ref': ref, 'value': str(value)}
-    return 'fill', {'ref': ref, 'value': str(value)}
+            return [{'op': 'select', 'args': {'ref': ref, 'values': [str(v) for v in value]}}]
+        return [{'op': 'select', 'args': {'ref': ref, 'value': str(value)}}]
+    if tag not in ('input', 'textarea') and role == 'textbox':
+        # Rich-text contenteditable editor (e.g. ProseMirror/Quill): focus + type works reliably in batch
+        return [{'op': 'focus', 'args': {'ref': ref}}, {'op': 'type', 'args': {'ref': ref, 'value': str(value)}}]
+    return [{'op': 'fill', 'args': {'ref': ref, 'value': str(value)}}]
+
+
+def _field_op_and_args(element, value):
+    steps = _field_steps(element, value)
+    return steps[0]['op'], steps[0]['args']
 
 
 def _try_visual_click(run, dispatch, tab, goal, page, *, provider_module):
@@ -514,8 +524,7 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                 match = field_picks.get(fname)
                 if match and match[1] >= FIELD_PICK_MIN and 0 <= match[0] < len(elements):
                     el = elements[match[0]]
-                    op_name, op_args = _field_op_and_args(el, fval)
-                    batch_steps.append({'op': op_name, 'args': op_args})
+                    batch_steps.extend(_field_steps(el, fval))
                     mapped_names.append(fname)
                 else:
                     unmapped.append(fname)
@@ -541,7 +550,7 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                     if (
                         isinstance(err_idx, int) and not isinstance(err_idx, bool)
                         and 0 <= err_idx < len(batch_steps)
-                        and batch_steps[err_idx]['op'] in ('fill', 'check', 'select', 'clear')
+                        and batch_steps[err_idx]['op'] in ('fill', 'check', 'select', 'clear', 'focus', 'type')
                         and err_code in ('INVALID_TARGET', 'NOT_VISIBLE')
                     ):
                         try:

@@ -457,13 +457,23 @@ def deterministic_pick(goal, elements):
 def _el_desc(el, *, sanitize_href=False):
     tag = str(el.get('tag') or el.get('role') or 'el')
     el_type = el.get('type')
-    kind = tag + (f'[{el_type}]' if el_type and tag == 'input' else '')
+    role = str(el.get('role') or '').lower()
+    if el_type and tag == 'input':
+        kind = f'{tag}[{el_type}]'
+    elif role in _FORM_ROLES and tag.lower() not in _FORM_TAGS:
+        kind = f'{tag}[{role}]'
+    else:
+        kind = tag
     name = str(el.get('name') or '')[:70]
+    html_name = str(el.get('htmlName') or '').strip()[:50]
+    if html_name and sanitize_href and _SENSITIVE_FIELD_RE.search(html_name):
+        html_name = ''
+    name_tag = f' [name={html_name}]' if (html_name and html_name.lower() != name.lower()) else ''
     href = str(el.get('href') or '')
     if href and sanitize_href:
         href = _sanitize_url_for_google(href)
     suffix = (' -> ' + href[:70]) if href else ''
-    return f'{kind} "{name}"{suffix}'
+    return f'{kind} "{name}"{name_tag}{suffix}'
 
 
 def _criteria_for_indexed(indexed_elements, *, sanitize_href=False):
@@ -501,16 +511,40 @@ def _is_submit_control(el):
     return tag in _SUBMIT_TAGS or role in _SUBMIT_ROLES or (tag == 'input' and el_type in ('submit', 'button'))
 
 
-def _exact_field_match(fname, form_indexed):
-    needle = re.sub(r'[^a-z0-9]+', ' ', str(fname or '').lower()).strip()
+_RADIO_TRUE_LABELS = frozenset({'yes', 'true', 'si', 'sì', 'on', 'enable', 'enabled', 'ja', 'oui'})
+_RADIO_FALSE_LABELS = frozenset({'no', 'false', 'off', 'disable', 'disabled', 'nein', 'non'})
+
+
+def _norm_field_key(text):
+    # Split camelCase (e.g. documentationUrl -> documentation url) before normalizing
+    split_cc = re.sub(r'([a-z0-9])([A-Z])', r'\1 \2', str(text or ''))
+    return re.sub(r'[^a-z0-9]+', ' ', split_cc.lower()).strip()
+
+
+def _exact_field_match(fname, form_indexed, fval=None):
+    needle = _norm_field_key(fname)
     if not needle:
         return None
     matches = []
     for orig_i, el in form_indexed:
-        ename = re.sub(r'[^a-z0-9]+', ' ', str(el.get('name') or '').lower()).strip()
-        if ename == needle:
-            matches.append(orig_i)
-    return matches[0] if len(matches) == 1 else None
+        ename = _norm_field_key(el.get('name'))
+        hname = _norm_field_key(el.get('htmlName'))
+        if ename == needle or (hname and hname == needle):
+            matches.append((orig_i, el))
+    if len(matches) == 1:
+        return matches[0][0]
+    if len(matches) > 1 and all(str(el.get('type') or '').lower() == 'radio' or str(el.get('role') or '').lower() == 'radio' for _, el in matches):
+        if isinstance(fval, bool):
+            wanted = _RADIO_TRUE_LABELS if fval else _RADIO_FALSE_LABELS
+            picked = [orig_i for orig_i, el in matches if str(el.get('name') or '').strip().lower() in wanted]
+            if len(picked) == 1:
+                return picked[0]
+        elif isinstance(fval, str) and fval.strip():
+            wn = _norm_field_key(fval)
+            picked = [orig_i for orig_i, el in matches if _norm_field_key(el.get('name')) == wn]
+            if len(picked) == 1:
+                return picked[0]
+    return None
 
 
 def _build_questions(*, goal, page, indexed_elements, new_elements=None, check_arrival=True,
@@ -819,7 +853,7 @@ def decide_step(*, goal, page, elements, new_elements=None, check_arrival=True,
         if len(submit_indexed) < 2:
             submit_indexed = indexed_elements
         for fname, fval in fields.items():
-            matched = _exact_field_match(fname, form_indexed)
+            matched = _exact_field_match(fname, form_indexed, fval=fval)
             if matched is not None:
                 exact_field_picks[fname] = (matched, 1.0)
             else:
