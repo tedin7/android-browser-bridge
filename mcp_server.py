@@ -605,9 +605,10 @@ def run_goal_tool(url, token, args):
     def run(op, values):
         return execute_browser_command(url, token, device, op, values)
     def read(op, values):
-        res = run_command(url, token, device, op, values, request=broker_api)
-        _remember_observed_refs(device, op, values, res)
-        return res
+        with COMMAND_ORDER.enter(device, op, values):
+            res = run_command(url, token, device, op, values, request=broker_api)
+            _remember_observed_refs(device, op, values, res)
+            return res
     return goal_step.run_goal(run, read, args)
 
 

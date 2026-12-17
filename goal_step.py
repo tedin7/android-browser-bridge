@@ -55,6 +55,7 @@ ARRIVED_NO = 0.2
 MAX_STEPS = 7
 MAX_BLOCKER_DISMISSALS = 2
 MAX_HIDDEN_RETRIES = 2
+MAX_STALE_RETRIES = 2
 HANDOVER_LIMIT = 30
 SUPPORTS_FIELDS = True
 
@@ -327,6 +328,7 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
     pending_cache_hops = []  # (from_url, to_url, element) committed ONLY when journey reaches `arrived`.
     blocker_dismissals = 0
     hidden_retries = 0
+    stale_retries = 0
     skip_check = bool(args.get('skipArrivalCheck'))
     cached_page = None
     last_provider = None
@@ -383,6 +385,10 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                     result = run('click', {**tab, 'ref': chosen['ref']})
                 except RuntimeError as click_err:
                     act_cache.invalidate(before_url or '', goal, scope=cache_scope)
+                    if 'STALE_REFERENCE' in str(click_err) and stale_retries < MAX_STALE_RETRIES:
+                        stale_retries += 1
+                        cached_page = None
+                        continue
                     if is_hidden_error(click_err):
                         tried_refs.add(chosen['ref'])
                         hidden_retries += 1
@@ -628,10 +634,45 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
         before_url = page.get('url')
         before_keys = {_key(e) for e in all_visible}
         before_text = (page.get('text') or '')[:300]
+        stale_recovered = False
         try:
             result = run('click', {**tab, 'ref': chosen['ref']})
         except RuntimeError as click_err:
-            if is_hidden_error(click_err):
+            if 'STALE_REFERENCE' in str(click_err):
+                # SPA re-rendered between read and click (actionMayHaveOccurred=False): re-read and
+                # retry once on the SAME URL if the identical control is still present, else re-decide.
+                stale_retries += 1
+                if stale_retries <= MAX_STALE_RETRIES:
+                    fresh_page = read_page(dispatch, tab, elements=240, text=True)
+                    if fresh_page.get('url') == before_url:
+                        fresh_els = visible_elements(fresh_page)
+                        same_el = next(
+                            (e for e in fresh_els if _key(e) == _key(chosen) and e.get('tag') == chosen.get('tag') and e['ref'] != chosen['ref']),
+                            None,
+                        )
+                        if same_el is not None:
+                            try:
+                                result = run('click', {**tab, 'ref': same_el['ref']})
+                                chosen = same_el
+                                stale_recovered = True
+                            except RuntimeError as retry_err:
+                                if 'STALE_REFERENCE' in str(retry_err):
+                                    cached_page = None
+                                    if steps == 0 and args.get('skipArrivalCheck'):
+                                        skip_check = True
+                                    continue
+                                raise
+                        else:
+                            cached_page = fresh_page
+                            if steps == 0 and args.get('skipArrivalCheck'):
+                                skip_check = True
+                            continue
+                    else:
+                        cached_page = fresh_page
+                        continue
+                else:
+                    return handover('stale_reference', failedRef=chosen['ref'], failedName=chosen['name'], error=str(click_err))
+            elif is_hidden_error(click_err):
                 # Mark only this specific `ref` as untryable so a duplicate visible button (e.g. active
                 # wizard step's "Next" when a collapsed panel's "Next" came first in DOM) can be picked!
                 tried_refs.add(chosen['ref'])
@@ -664,12 +705,15 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                     failedName=chosen['name'],
                     error=str(click_err),
                 )
-            raise
+            else:
+                raise
         steps += 1
         outcome = {'click': chosen['name'], 'how': how, 'probability': round(probability, 2)}
         recovery = result.get('autoRecovery') if isinstance(result, dict) else None
         if recovery:
             outcome['recovery'] = recovery['recovery']
+        elif stale_recovered:
+            outcome['recovery'] = 'stale_ref_reread'
         path.append(outcome)
 
         # Reuse post-click read as next iteration's page (eliminates 50% of broker reads!)

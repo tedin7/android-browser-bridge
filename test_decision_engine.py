@@ -815,6 +815,39 @@ class StaleRefAndFusedMacroSafetyTests(unittest.TestCase):
         # Radio selected for False (e86 "No") must still check(checked=True) on the "No" radio button!
         self.assertEqual(goal_step._field_steps(vis[6], False), [{'op': 'check', 'args': {'ref': 'e86', 'checked': True}}])
 
+    def test_browser_goal_recovers_from_stale_reference_click_by_rereading_same_url(self):
+        pages = [
+            {'url': 'https://treniamo.it/', 'title': 'Treniamo', 'text': 'Home', 'elements': [_el('old1', 'Stations', tag='a', href='/en/station')]},
+            {'url': 'https://treniamo.it/', 'title': 'Treniamo', 'text': 'Home', 'elements': [_el('new1', 'Stations', tag='a', href='/en/station')]},
+            {'url': 'https://treniamo.it/en/station', 'title': 'Stations', 'text': 'Station list', 'elements': [_el('s1', 'Roma Termini')]},
+        ]
+        st = {'read_n': 0, 'clicked': []}
+        def read_fn(op, args):
+            idx = min(st['read_n'], len(pages) - 1)
+            st['read_n'] += 1
+            return dict(pages[idx])
+        def run_fn(op, values):
+            st['clicked'].append(values['ref'])
+            if values['ref'] == 'old1':
+                raise RuntimeError('STALE_REFERENCE: Element reference is stale')
+            return {'ok': True}
+
+        class Engine:
+            def available(self): return True
+            def decide_step(self, **kw):
+                if kw['page']['url'].endswith('/station'):
+                    return {'provider': 'gemini-decision-2', 'arrived': 0.98}
+                return {'provider': 'gemini-decision-2', 'arrived': 0.05, 'pick_index': 0, 'pick_probability': 0.95}
+
+        res = goal_step.run_goal(
+            run_fn, read_fn,
+            {'tabId': 1, 'goal': 'open stations page'},
+            jev=Engine(), cache=action_cache.ActionCache(),
+        )
+        self.assertEqual(res['state'], 'arrived')
+        self.assertEqual(st['clicked'], ['old1', 'new1'])
+        self.assertEqual(res['path'][0]['recovery'], 'stale_ref_reread')
+
 
 if __name__ == '__main__':
     unittest.main()
