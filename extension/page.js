@@ -124,7 +124,10 @@
     const rect = measuredRect && typeof measuredRect === "object" ? measuredRect : el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
   }
-  function enabled(el) { return !el.matches(":disabled") && el.getAttribute("aria-disabled") !== "true"; }
+  function enabled(el) {
+    if (el.disabled === true || el.getAttribute("aria-disabled") === "true") return false;
+    return !el.matches?.(":disabled");
+  }
   function actionable(el, args, editing = false) {
     if (!el.isConnected) fail("STALE_REFERENCE", "Element detached from document");
     if (!enabled(el)) fail("DISABLED", "Element is disabled");
@@ -223,7 +226,7 @@
     const hasPrecomputed = precomputed && typeof precomputed === "object";
     const rect = hasPrecomputed ? precomputed.rect : el.getBoundingClientRect();
     const observedName = wants("accessibleName") ? accessibleName(el).slice(0, 180) : undefined;
-    const role = roleOf(el);
+    const role = (hasPrecomputed && precomputed.role !== undefined) ? precomputed.role : roleOf(el);
     const isVisible = hasPrecomputed ? precomputed.visible : visible(el, rect);
     const result = {ref: reference(el, observedName, role), tag: el.tagName.toLowerCase(), role, visible: isVisible, enabled: enabled(el)};
     if (wants("accessibleName")) result.accessibleName = observedName;
@@ -732,30 +735,38 @@
         for (const el of roots[i].querySelectorAll("*")) { const sr = getShadowRootFast(el); if (sr) roots.push(sr); }
       }
       let selected;
+      let hasCombobox = false;
       const rectCache = !args.includeHidden ? new WeakMap() : null;
       if (args.includeHidden) {
         selected = candidates;
+        hasCombobox = true;
       } else {
         selected = [];
+        const hasCheckVis = typeof Element !== "undefined" && typeof Element.prototype?.checkVisibility === "function";
         for (const el of candidates) {
           if (!el?.isConnected) continue;
-          const style = getComputedStyle(el);
-          if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") continue;
-          if (typeof el.checkVisibility === "function" && style.display !== "contents") {
-            if (!el.checkVisibility({checkOpacity: false, checkVisibilityCSS: true})) continue;
-          }
           const rect = el.getBoundingClientRect();
-          if (rect.width > 0 && rect.height > 0) {
-            rectCache.set(el, {rect, visible: true});
-            selected.push(el);
+          if (rect.width <= 0 || rect.height <= 0) continue;
+          if (hasCheckVis && typeof el.checkVisibility === "function") {
+            const style = getComputedStyle(el);
+            if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") continue;
+            if (style.display !== "contents" && !el.checkVisibility({checkOpacity: false, checkVisibilityCSS: true})) continue;
+          } else {
+            const style = getComputedStyle(el);
+            if (style.display === "none" || style.visibility === "hidden" || style.visibility === "collapse") continue;
           }
+          const role = roleOf(el);
+          if (role === "combobox") hasCombobox = true;
+          rectCache.set(el, {rect, visible: true, role});
+          selected.push(el);
         }
       }
       const wantsOptions = responseFields === null || responseFields.has("type") || responseFields.has("options");
       const consumedListboxes = new Set();
-      if (wantsOptions) {
+      if (wantsOptions && hasCombobox) {
         for (const el of selected) {
-          if (roleOf(el) === "combobox") {
+          const cachedRole = rectCache?.get(el)?.role ?? roleOf(el);
+          if (cachedRole === "combobox") {
             for (const [prop, attr] of [["ariaControlsElements", "aria-controls"], ["ariaOwnsElements", "aria-owns"]]) {
               let foundAny = false;
               for (const controlled of resolveAriaElements(el, prop, attr)) {
@@ -771,7 +782,7 @@
         }
       }
       const filteredSelected = consumedListboxes.size
-        ? selected.filter(el => !(consumedListboxes.has(el) && roleOf(el) === "listbox" && !accessibleName(el)))
+        ? selected.filter(el => !(consumedListboxes.has(el) && (rectCache?.get(el)?.role ?? roleOf(el)) === "listbox" && !accessibleName(el)))
         : selected;
       return {url: location.href, title: document.title, readyState: document.readyState,
         text: text.slice(textOffset, textOffset + limit), textLength: text.length, textTruncated: textOffset + limit < text.length,
