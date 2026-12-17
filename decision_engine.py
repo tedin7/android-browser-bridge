@@ -391,21 +391,51 @@ def _score_element(goal_tokens, goal_lower, el, idx):
     return score
 
 
+def _dedupe_elements(elements):
+    """Collapse duplicate DOM links/controls (e.g. header + footer + mobile-menu repeats)
+    that otherwise split softmax probability 50/50 or 25/25/25/25 and bloat input tokens.
+
+    Preserves the FIRST visible occurrence (typically primary nav / main content) and maps
+    every kept candidate back to its exact original index in `elements`.
+    """
+    seen_href = set()
+    seen_name_tag = set()
+    kept = []
+    for i, el in enumerate(elements):
+        tag = str(el.get('tag') or '').lower()
+        name_norm = re.sub(r'\s+', ' ', str(el.get('name') or '').strip().lower())
+        href_raw = str(el.get('href') or '').strip()
+        if tag == 'a' and href_raw and not href_raw.startswith('#') and not href_raw.lower().startswith('javascript:'):
+            clean_href = _sanitize_url_for_google(href_raw).rstrip('/').lower()
+            if clean_href:
+                if clean_href in seen_href:
+                    continue
+                seen_href.add(clean_href)
+        elif name_norm and tag not in ('input', 'textarea', 'select'):
+            sig = (tag, name_norm)
+            if sig in seen_name_tag:
+                continue
+            seen_name_tag.add(sig)
+        kept.append((i, el))
+    return kept
+
+
 def prune_candidates(goal, elements, *, extra_queries=None, max_items=MAX_SINGLE_PASS_ELEMENTS):
-    """Return list of (original_index, element) keeping highest-relevance candidates under API cap."""
+    """Deduplicate repeated links/buttons and return (original_index, element) under API cap."""
+    deduped = _dedupe_elements(elements)
     limit = min(max_items, MAX_API_OPTIONS)
-    if len(elements) <= limit:
-        return list(enumerate(elements))
+    if len(deduped) <= limit:
+        return deduped
     goal_toks = set(_tokens(goal))
     if extra_queries:
         for q in extra_queries:
             goal_toks.update(_tokens(q))
     goal_lower = str(goal or '').strip().lower()
-    scored = [(_score_element(goal_toks, goal_lower, el, i), i, el) for i, el in enumerate(elements)]
+    scored = [(_score_element(goal_toks, goal_lower, el, orig_i), orig_i, el) for orig_i, el in deduped]
     scored.sort(key=lambda item: -item[0])
     chosen = scored[:limit]
     chosen.sort(key=lambda item: item[1])
-    return [(i, el) for _, i, el in chosen]
+    return [(orig_i, el) for _, orig_i, el in chosen]
 
 
 def deterministic_pick(goal, elements):
@@ -552,9 +582,31 @@ def _parse_choice(ans_dict, indexed_map):
     if not choice or choice == 'none' or not choice.startswith('e') or not choice[1:].isdigit():
         return None, prob
     pos = int(choice[1:])
-    if 0 <= pos < len(indexed_map):
-        return indexed_map[pos][0], prob
-    return None, 0.0
+    if not (0 <= pos < len(indexed_map)):
+        return None, 0.0
+    orig_idx, chosen_el = indexed_map[pos]
+    # Probability pooling for equivalent destinations: if another candidate shares the exact same
+    # non-empty canonical href OR exact same (tag, normalized_name), sum their probability mass
+    # since clicking either leads to the identical target.
+    if probs and isinstance(probs, dict):
+        chosen_href = _sanitize_url_for_google(str(chosen_el.get('href') or '')).rstrip('/').lower()
+        chosen_name = re.sub(r'\s+', ' ', str(chosen_el.get('name') or '').strip().lower())
+        chosen_tag = str(chosen_el.get('tag') or '').lower()
+        pooled = prob
+        for k, v in probs.items():
+            if k == choice or k == 'none' or not k.startswith('e') or not k[1:].isdigit():
+                continue
+            other_pos = int(k[1:])
+            if not (0 <= other_pos < len(indexed_map)):
+                continue
+            _, other_el = indexed_map[other_pos]
+            other_href = _sanitize_url_for_google(str(other_el.get('href') or '')).rstrip('/').lower()
+            other_name = re.sub(r'\s+', ' ', str(other_el.get('name') or '').strip().lower())
+            other_tag = str(other_el.get('tag') or '').lower()
+            if (chosen_href and other_href == chosen_href) or (chosen_name and other_name == chosen_name and other_tag == chosen_tag):
+                pooled += float(v or 0.0)
+        prob = min(0.999, pooled)
+    return orig_idx, prob
 
 
 def _call_google_decisions(page, new_elements, questions, *, environ=None, timeout=15):

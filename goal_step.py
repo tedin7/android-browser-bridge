@@ -11,6 +11,7 @@ Fast Control Plane Architecture:
 
 Preserves 100% backwards compatibility with legacy `jev` mock objects (`yes_probability`/`choose`).
 """
+import time
 import action_cache
 import decision_engine
 import jev_client
@@ -31,6 +32,31 @@ SUPPORTS_FIELDS = True
 
 def _key(element):
     return (element['name'], element['href'])
+
+
+def _is_navigating_link(el):
+    if not isinstance(el, dict):
+        return False
+    href = str(el.get('href') or '').strip()
+    return str(el.get('tag') or '').lower() == 'a' and bool(href) and not href.startswith('#') and not href.lower().startswith('javascript:')
+
+
+def _read_after_click(dispatch, tab, *, before_url=None, expect_nav=False, elements=240):
+    """Read post-click page, tolerating transient navigation unload and waiting briefly if a link click is still navigating."""
+    deadline = time.monotonic() + 1.5
+    last_err = None
+    while True:
+        try:
+            page = read_page(dispatch, tab, elements=elements, text=True)
+            if expect_nav and before_url and page.get('url') == before_url and time.monotonic() < deadline:
+                time.sleep(0.15)
+                continue
+            return page
+        except Exception as exc:
+            last_err = exc
+            if time.monotonic() >= deadline:
+                raise last_err
+            time.sleep(0.12)
 
 
 def _criteria(elements):
@@ -277,7 +303,7 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                 if recovery:
                     outcome['recovery'] = recovery['recovery']
                 path.append(outcome)
-                after = read_page(dispatch, tab, elements=240, text=True)
+                after = _read_after_click(dispatch, tab, before_url=before_url, expect_nav=_is_navigating_link(chosen), elements=240)
                 cached_page = after
                 if after.get('url') != before_url:
                     new_keys = set()
@@ -472,7 +498,7 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
         path.append(outcome)
 
         # Reuse post-click read as next iteration's page (eliminates 50% of broker reads!)
-        after = read_page(dispatch, tab, elements=240, text=True)
+        after = _read_after_click(dispatch, tab, before_url=before_url, expect_nav=_is_navigating_link(chosen), elements=240)
         cached_page = after
         if after.get('url') != before_url:
             if before_url and after.get('url'):

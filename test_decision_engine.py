@@ -110,6 +110,24 @@ class PrivacyAndRoutingTests(unittest.TestCase):
         self.assertEqual(len(pruned), 120)
         self.assertIn('e_cart', {el['ref'] for _, el in pruned})
 
+    def test_dedupe_and_probability_pooling_prevent_header_footer_softmax_splitting(self):
+        elements = [
+            _el('h1', 'Scioperi', tag='a', href='https://treniamo.it/scioperi'),
+            _el('m1', 'Home', tag='a', href='https://treniamo.it/'),
+            _el('f1', 'Scioperi treni', tag='a', href='https://treniamo.it/scioperi?utm_source=footer'),
+        ]
+        deduped = decision_engine._dedupe_elements(elements)
+        # Header and footer pointing to the same canonical href collapse to the first occurrence!
+        self.assertEqual([el['ref'] for _, el in deduped], ['h1', 'm1'])
+        # Probability pooling merges mass across equivalent destinations when both remain present
+        indexed = list(enumerate(elements))
+        idx, prob = decision_engine._parse_choice(
+            {'choice': 'e0', 'probabilities': {'e0': 0.52, 'e2': 0.45, 'e1': 0.02, 'none': 0.01}},
+            indexed,
+        )
+        self.assertEqual(idx, 0)
+        self.assertAlmostEqual(prob, 0.97, places=2)
+
     def test_calibrated_ensemble_and_usage_merging(self):
         def fake_google(*a, **kw):
             return {'arrived': {'noul': 0.05}, 'pick': {'choice': 'e0', 'probabilities': {'e0': 0.60}}}, 'gemini-decision-2', {'total_input_tokens': 120}
