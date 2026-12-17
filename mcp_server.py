@@ -527,9 +527,48 @@ def execute_browser_command(url, token, device, operation, arguments):
         if native is not None: result={**result,'localAndroid':native}
         if operation=='batch' and isinstance(result,dict) and result.get('error'):
             detail=result['error'];index=detail.get('index',0)
-            if 'nextSteps' not in detail:
-                step=arguments.get('steps',[])[index]
-                result['error']={**detail,**failure(RuntimeError(detail.get('code','ACTION_ERROR')+': '+detail.get('message','')),device,step.get('op'))}
+            orig_steps=arguments.get('steps',[]) if isinstance(arguments,dict) else []
+            # Auto-recover NOT_VISIBLE inside batch ONCE (safe: NOT_VISIBLE rejects before action occurs!)
+            if (
+                'package' not in arguments
+                and isinstance(index, int) and not isinstance(index, bool)
+                and 0 <= index < len(orig_steps)
+                and isinstance(orig_steps[index], dict)
+                and orig_steps[index].get('op') in _SCROLL_RECOVERY_OPS
+                and (orig_steps[index].get('args') or {}).get('autoScroll', arguments.get('autoScroll', True)) is not False
+                and (detail.get('code') == 'NOT_VISIBLE' or 'does not intersect the rendered viewport' in str(detail.get('message') or ''))
+            ):
+                failed_step = orig_steps[index]
+                fargs = failed_step.get('args') or {}
+                target = _target_dict(fargs)
+                if target:
+                    scroll_args = {**_tab_dict(arguments), **_tab_dict(fargs), 'mode': 'intoView', 'block': 'center', **target}
+                    try:
+                        dispatch('scroll', scroll_args)
+                        resumed_args = {**arguments, 'steps': orig_steps[index:]}
+                        resumed = execute('batch', resumed_args)
+                        prior_results = list(result.get('results') or [])[:index]
+                        if isinstance(resumed, dict):
+                            resumed_results = list(resumed.get('results') or [])
+                            if resumed_results and isinstance(resumed_results[0], dict) and isinstance(resumed_results[0].get('result'), dict):
+                                resumed_results[0] = {
+                                    **resumed_results[0],
+                                    'result': _page_wait().annotate(resumed_results[0]['result'], autoRecovery={'recovery': 'scrolled_into_view'}),
+                                }
+                            merged = {'results': prior_results + resumed_results, 'completed': len(prior_results) + int(resumed.get('completed', len(resumed_results)))}
+                            if resumed.get('error'):
+                                r_err = dict(resumed['error'])
+                                if isinstance(r_err.get('index'), int) and not isinstance(r_err.get('index'), bool):
+                                    r_err['index'] = index + r_err['index']
+                                merged['error'] = r_err
+                            result = merged
+                    except Exception:
+                        pass
+            if isinstance(result, dict) and result.get('error'):
+                detail=result['error'];index=detail.get('index',0)
+                if 'nextSteps' not in detail and isinstance(index, int) and 0 <= index < len(orig_steps):
+                    step=orig_steps[index]
+                    result['error']={**detail,**failure(RuntimeError(detail.get('code','ACTION_ERROR')+': '+detail.get('message','')),device,step.get('op'))}
         return result
 
 

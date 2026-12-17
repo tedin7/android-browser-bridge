@@ -8,6 +8,7 @@ Optimizations:
   auto-map all form controls in ONE Decision API call + ONE batch write (zero prior `read` turn).
 """
 import hashlib
+import time
 from response_policy import prepare_arguments, project_response
 
 MACRO_NAMES = (
@@ -51,15 +52,36 @@ def _extract_target(args, prefix=None):
     return target
 
 
+def _looks_like_spa_skeleton(raw):
+    if not isinstance(raw, dict) or "readyState" not in raw:
+        return False
+    if raw.get("readyState") != "complete":
+        return True
+    els = raw.get("elements")
+    if isinstance(els, list) and len(els) <= 6:
+        text = str(raw.get("text") or "").strip()
+        if len(text) < 120 or "loading" in text[:80].lower():
+            return True
+    return False
+
+
 def _observe_tab(url, token, device, tab_id, execute_command, observations, *,
-                 text_limit=None, max_elements=None, since_snapshot=None, pre_raw=None):
+                 text_limit=None, max_elements=None, since_snapshot=None, pre_raw=None, wait_spa=False):
     raw_read_args = {"tabId": tab_id}
     if text_limit is not None:
         raw_read_args["textLimit"] = text_limit
     if max_elements is not None:
         raw_read_args["maxElements"] = max_elements
     read_args = prepare_arguments("read", raw_read_args, "compact")
-    raw = pre_raw if pre_raw is not None else execute_command(url, token, device, "read", read_args)
+    if pre_raw is not None:
+        raw = pre_raw
+    else:
+        raw = execute_command(url, token, device, "read", read_args)
+        if wait_spa and _looks_like_spa_skeleton(raw):
+            deadline = time.monotonic() + 2.5
+            while time.monotonic() < deadline and _looks_like_spa_skeleton(raw):
+                time.sleep(0.25)
+                raw = execute_command(url, token, device, "read", read_args)
     projected = project_response("read", raw, "compact", None, read_args)
     client_id = hashlib.sha256(token.encode()).hexdigest()
     obs = observations.observe(
@@ -162,7 +184,7 @@ def _macro_open_and_read(url, token, device, args, execute_command, observations
         raise RuntimeError("open did not return a valid tabId")
     projected, obs = _observe_tab(
         url, token, device, tab_id, execute_command, observations,
-        text_limit=args.get("textLimit"), max_elements=args.get("maxElements"),
+        text_limit=args.get("textLimit"), max_elements=args.get("maxElements"), wait_spa=True,
     )
     return {**projected, "tabId": tab_id, "snapshotId": obs.get("snapshotId")}
 
@@ -177,7 +199,7 @@ def _macro_navigate_and_read(url, token, device, args, execute_command, observat
     })
     projected, obs = _observe_tab(
         url, token, device, tab_id, execute_command, observations,
-        text_limit=args.get("textLimit"), max_elements=args.get("maxElements"),
+        text_limit=args.get("textLimit"), max_elements=args.get("maxElements"), wait_spa=True,
     )
     return {**projected, "tabId": tab_id, "snapshotId": obs.get("snapshotId")}
 
@@ -350,10 +372,19 @@ def _macro_act_and_observe(url, token, device, args, execute_command, observatio
 
 def _macro_read_tabs(url, token, device, args, execute_command, _observations):
     tab_ids = args.get("tabIds")
+    skipped_tabs = []
     if tab_ids is None:
         tabs_res = execute_command(url, token, device, "tabs", {})
         tab_list = tabs_res if isinstance(tabs_res, list) else (tabs_res.get("tabs", []) if isinstance(tabs_res, dict) else [])
-        tab_ids = [t["id"] for t in tab_list if isinstance(t, dict) and isinstance(t.get("id"), int)]
+        tab_ids = []
+        for t in tab_list:
+            if not isinstance(t, dict) or not isinstance(t.get("id"), int) or isinstance(t.get("id"), bool):
+                continue
+            t_url = str(t.get("url") or "")
+            if t_url and not t_url.lower().startswith(("http://", "https://")):
+                skipped_tabs.append({"tabId": t["id"], "url": t_url, "reason": "non_http_url"})
+                continue
+            tab_ids.append(t["id"])
     elif not isinstance(tab_ids, list) or any(isinstance(t, bool) or not isinstance(t, int) for t in tab_ids):
         raise ValueError("INVALID_ARGUMENT: tabIds must be a list of integer tab IDs")
 
@@ -364,19 +395,23 @@ def _macro_read_tabs(url, token, device, args, execute_command, _observations):
         if args.get("maxElements") is not None:
             raw_read_args["maxElements"] = args["maxElements"]
         read_args = prepare_arguments("read", raw_read_args, "compact")
-        raw = execute_command(url, token, device, "read", read_args)
+        try:
+            raw = execute_command(url, token, device, "read", read_args)
+        except Exception as exc:
+            return {"tabId": tid, "error": str(exc)}
         projected = project_response("read", raw, "compact", None, read_args)
         return {"tabId": tid, **(projected if isinstance(projected, dict) else {"result": projected})}
 
     if not tab_ids:
-        return {"tabs": []}
+        return {"tabs": [], **({"skippedTabs": skipped_tabs} if skipped_tabs else {})}
     if len(tab_ids) == 1:
-        return {"tabs": [_read_one(tab_ids[0])]}
-    from concurrent.futures import ThreadPoolExecutor
+        summaries = [_read_one(tab_ids[0])]
+    else:
+        from concurrent.futures import ThreadPoolExecutor
 
-    with ThreadPoolExecutor(max_workers=4) as pool:
-        summaries = list(pool.map(_read_one, tab_ids))
-    return {"tabs": summaries}
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            summaries = list(pool.map(_read_one, tab_ids))
+    return {"tabs": summaries, **({"skippedTabs": skipped_tabs} if skipped_tabs else {})}
 
 
 _MACRO_HANDLERS = {

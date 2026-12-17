@@ -73,9 +73,9 @@ def _is_navigating_link(el):
 def _looks_loading(page, cur_els):
     if page.get('readyState') and page.get('readyState') != 'complete':
         return True
-    if len(cur_els) <= 3:
+    if len(cur_els) <= 6:
         text = str(page.get('text') or '').strip().lower()
-        if not text or len(text) < 40 or 'loading' in text[:60]:
+        if not text or len(text) < 120 or 'loading' in text[:80]:
             return True
     return False
 

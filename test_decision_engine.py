@@ -596,6 +596,86 @@ class StaleRefAndFusedMacroSafetyTests(unittest.TestCase):
         # Must NOT continue clicking unrelated links after fill+submit!
         self.assertEqual(step_calls, ['read', 'batch', 'read'])
 
+    def test_read_tabs_skips_non_http_tabs_and_isolates_per_tab_errors(self):
+        class Broker:
+            def handle(self, path, data):
+                op = data['op']
+                if op == 'tabs':
+                    return {'state': 'done', 'result': {'tabs': [
+                        {'id': 1, 'url': 'about:blank'},
+                        {'id': 2, 'url': 'https://ok.test/'},
+                        {'id': 3, 'url': 'moz-extension://abc/options.html'},
+                    ]}}
+                if op == 'read' and data['args'].get('tabId') == 2:
+                    return {'state': 'done', 'result': {'url': 'https://ok.test/', 'title': 'OK', 'elements': []}}
+                raise AssertionError(f'Unexpected call: {data}')
+
+        with patch.object(mcp_server, 'LOCAL_BROKER', Broker()), \
+             patch.dict(os.environ, {'BROWSER_BRIDGE_TOKEN': 'tok'}):
+            resp = mcp_server.handle({'method': 'tools/call', 'params': {
+                'name': 'browser_macro',
+                'arguments': {'device': 'dev', 'macro': 'read_tabs', 'args': {}},
+            }})
+        self.assertFalse(resp.get('isError'))
+        body = resp['content'][0]['text']
+        self.assertIn('https://ok.test/', body)
+        self.assertIn('skippedTabs', body)
+
+    def test_navigate_and_read_waits_for_spa_hydration(self):
+        reads = [
+            {'url': 'https://spa.test/app', 'title': 'App', 'readyState': 'complete', 'text': 'Loading...', 'elements': []},
+            {'url': 'https://spa.test/app', 'title': 'App', 'readyState': 'complete', 'text': 'Loaded real content with full vendor listing and apps', 'elements': [_el('a1', 'App 1'), _el('a2', 'App 2'), _el('a3', 'App 3'), _el('a4', 'App 4')]},
+        ]
+        class Broker:
+            def handle(self, path, data):
+                if data['op'] == 'navigate':
+                    return {'state': 'done', 'result': {'url': 'https://spa.test/app', 'readyState': 'complete', 'pageSettle': {'stable': True}}}
+                if data['op'] == 'read':
+                    return {'state': 'done', 'result': reads.pop(0) if len(reads) > 1 else reads[0]}
+                return {'state': 'done', 'result': {'ok': True}}
+
+        with patch.object(mcp_server, 'LOCAL_BROKER', Broker()), \
+             patch.dict(os.environ, {'BROWSER_BRIDGE_TOKEN': 'tok'}), \
+             patch('mcp_macros.time.sleep', return_value=None):
+            resp = mcp_server.handle({'method': 'tools/call', 'params': {
+                'name': 'browser_macro',
+                'arguments': {'device': 'dev', 'macro': 'navigate_and_read', 'args': {'tabId': 1, 'url': 'https://spa.test/app'}},
+            }})
+        self.assertFalse(resp.get('isError'))
+        self.assertIn('App 4', resp['content'][0]['text'])
+
+    def test_batch_auto_recovers_not_visible_click_without_replaying_prior_steps(self):
+        calls = []
+        def fake_run(url, token, device, op, values, **kw):
+            calls.append((op, values))
+            if op == 'batch':
+                steps = values['steps']
+                if len(steps) == 2:
+                    # Step 0 (fill) succeeded; step 1 (click) rejected as NOT_VISIBLE before clicking!
+                    return {
+                        'results': [{'op': 'fill', 'result': {'ok': True}}],
+                        'completed': 1,
+                        'error': {'index': 1, 'code': 'NOT_VISIBLE', 'message': 'NOT_VISIBLE: Element does not intersect the rendered viewport'},
+                    }
+                # Resumed batch MUST only contain step 1 (click), NEVER replay step 0 (fill)!
+                self.assertEqual([s['op'] for s in steps], ['click'])
+                return {'results': [{'op': 'click', 'result': {'ok': True}}], 'completed': 1}
+            if op == 'scroll':
+                self.assertEqual(values.get('ref'), 'b1')
+                self.assertEqual(values.get('mode'), 'intoView')
+                return {'ok': True}
+            raise AssertionError(op)
+
+        with patch('mcp_server.run_command', side_effect=fake_run):
+            res = mcp_server.execute_browser_command(
+                'http://127.0.0.1:8766', 'tok', 'dev', 'batch',
+                {'tabId': 1, 'steps': [{'op': 'fill', 'args': {'ref': 'i1', 'value': 'hi'}}, {'op': 'click', 'args': {'ref': 'b1', 'autoScroll': True}}]},
+            )
+        self.assertNotIn('error', res)
+        self.assertEqual(res['completed'], 2)
+        self.assertEqual([op for op, _ in calls], ['batch', 'scroll', 'batch'])
+        self.assertEqual(res['results'][1]['result']['autoRecovery']['recovery'], 'scrolled_into_view')
+
 
 if __name__ == '__main__':
     unittest.main()
