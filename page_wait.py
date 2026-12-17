@@ -16,6 +16,7 @@ SETTLE_REPEATS = 1
 READ_ELEMENTS = 80
 MAX_READ_FAILURES = 8
 HIDDEN_MARKERS = ('NOT_VISIBLE', 'does not intersect the rendered viewport')
+COVERED_MARKERS = ('COVERED', 'covered by another element')
 TARGET_KEYS = ('ref', 'selector', 'role', 'name', 'label', 'testId', 'textQuery', 'exact')
 _LOCATOR_KEYS = ('ref', 'selector', 'role', 'name', 'label', 'testId', 'textQuery')
 MENU_WORDS = re.compile(r'main menu|navigation panel|toggle (the )?menu|open menu|show menu|menu principale|navigation|hamburger|\bmenu\b', re.I)
@@ -85,6 +86,11 @@ def settle(dispatch, values, *, need_ready=False, limit=SETTLE_LIMIT,
 def is_hidden_error(error):
     text = str(error)
     return any(marker in text for marker in HIDDEN_MARKERS)
+
+
+def is_covered_error(error):
+    text = str(error)
+    return any(marker in text for marker in COVERED_MARKERS)
 
 
 def _same_target(element, wanted):
@@ -163,24 +169,29 @@ def _click_href_or_menu_recovery(run, dispatch, values, first_error, *, clock=ti
 
 
 def action_with_scroll_recovery(run, dispatch, op, values, *, auto_scroll=True, clock=time.monotonic, sleep=time.sleep):
-    """Run an action, scrolling the target into view once on NOT_VISIBLE errors.
+    """Run an action, scrolling the target into center view once on NOT_VISIBLE or COVERED errors.
 
-    For clicks that remain hidden after scrolling, falls back to href/menu recovery.
+    For clicks that remain hidden (NOT_VISIBLE) after scrolling, falls back to href/menu recovery.
+    For COVERED clicks that remain covered after scrolling, re-raises cleanly without opening menus.
     """
     try:
         return run(op, values), None
     except RuntimeError as error:
-        if not is_hidden_error(error):
+        hidden = is_hidden_error(error)
+        covered = (not hidden) and is_covered_error(error)
+        if not (hidden or covered):
             raise
         first_error = error
     if auto_scroll and _try_scroll_into_view(dispatch, values):
         try:
             return run(op, values), {'recovery': 'scrolled_into_view'}
         except RuntimeError as retry_error:
-            if not is_hidden_error(retry_error):
+            if not (is_hidden_error(retry_error) or is_covered_error(retry_error)):
                 raise
             first_error = retry_error
-    if op == 'click':
+            covered = is_covered_error(retry_error)
+            hidden = is_hidden_error(retry_error)
+    if op == 'click' and hidden and not covered:
         return _click_href_or_menu_recovery(run, dispatch, values, first_error, clock=clock, sleep=sleep)
     raise first_error
 

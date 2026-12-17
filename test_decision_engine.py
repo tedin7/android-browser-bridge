@@ -721,6 +721,60 @@ class StaleRefAndFusedMacroSafetyTests(unittest.TestCase):
         self.assertEqual(vals['steps'][0]['args']['frameId'], 173946175568)
         self.assertEqual(vals['steps'][1]['args']['frameId'], 99)
 
+    def test_covered_click_auto_scrolls_to_center_in_standalone_and_batch_without_menu_fallback(self):
+        # 1) Standalone click: COVERED -> scroll intoView center -> retry succeeds
+        attempts = {'click': 0}
+        ops = []
+        def fake_standalone(url, token, device, op, values, **kw):
+            ops.append(op)
+            if op == 'click':
+                attempts['click'] += 1
+                if attempts['click'] == 1:
+                    raise RuntimeError('COVERED: Element is covered by another element')
+                return {'ok': True, 'effect': 'dom_changed', 'pageSettle': {'stable': True}}
+            if op == 'scroll':
+                self.assertEqual(values.get('block'), 'center')
+                return {'ok': True}
+            raise AssertionError(op)
+
+        with patch('mcp_server.run_command', side_effect=fake_standalone):
+            res = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev', 'click', {'tabId': 1, 'ref': 'b1'})
+        self.assertEqual(ops, ['click', 'scroll', 'click'])
+        self.assertEqual(res['autoRecovery']['recovery'], 'scrolled_into_view')
+
+        # 2) Persistent COVERED must re-raise cleanly (never follow href / open nav menu!)
+        ops2 = []
+        def always_covered(url, token, device, op, values, **kw):
+            ops2.append(op)
+            if op == 'click':
+                raise RuntimeError('COVERED: Element is covered by another element')
+            if op == 'scroll':
+                return {'ok': True}
+            raise AssertionError(f'Unexpected fallback op on COVERED: {op}')
+
+        with patch('mcp_server.run_command', side_effect=always_covered):
+            with self.assertRaises(RuntimeError):
+                mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev', 'click', {'tabId': 1, 'ref': 'b1'})
+        self.assertEqual(ops2, ['click', 'scroll', 'click'])
+
+        # 3) Batch click: COVERED at index 0 -> scroll intoView center -> resume batch cleanly
+        b_calls = []
+        def fake_batch(url, token, device, op, values, **kw):
+            b_calls.append(op)
+            if op == 'batch' and len(b_calls) == 1:
+                return {'results': [], 'completed': 0, 'error': {'index': 0, 'code': 'COVERED', 'message': 'COVERED: Element is covered by another element'}}
+            if op == 'scroll':
+                return {'ok': True}
+            if op == 'batch':
+                return {'results': [{'op': 'click', 'result': {'ok': True}}], 'completed': 1}
+            raise AssertionError(op)
+
+        with patch('mcp_server.run_command', side_effect=fake_batch):
+            bres = mcp_server.execute_browser_command('http://127.0.0.1:8766', 'tok', 'dev', 'batch', {'tabId': 1, 'steps': [{'op': 'click', 'args': {'ref': 'b1'}}]})
+        self.assertNotIn('error', bres)
+        self.assertEqual(b_calls, ['batch', 'scroll', 'batch'])
+        self.assertEqual(bres['results'][0]['result']['autoRecovery']['recovery'], 'scrolled_into_view')
+
 
 if __name__ == '__main__':
     unittest.main()

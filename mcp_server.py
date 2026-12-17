@@ -537,7 +537,7 @@ def execute_browser_command(url, token, device, operation, arguments):
         if operation=='batch' and isinstance(result,dict) and result.get('error'):
             detail=result['error'];index=detail.get('index',0)
             orig_steps=arguments.get('steps',[]) if isinstance(arguments,dict) else []
-            # Auto-recover NOT_VISIBLE inside batch ONCE (safe: NOT_VISIBLE rejects before action occurs!)
+            # Auto-recover NOT_VISIBLE / COVERED inside batch ONCE (safe: both reject before action occurs!)
             if (
                 'package' not in arguments
                 and isinstance(index, int) and not isinstance(index, bool)
@@ -545,7 +545,11 @@ def execute_browser_command(url, token, device, operation, arguments):
                 and isinstance(orig_steps[index], dict)
                 and orig_steps[index].get('op') in _SCROLL_RECOVERY_OPS
                 and (orig_steps[index].get('args') or {}).get('autoScroll', arguments.get('autoScroll', True)) is not False
-                and (detail.get('code') == 'NOT_VISIBLE' or 'does not intersect the rendered viewport' in str(detail.get('message') or ''))
+                and (
+                    detail.get('code') in ('NOT_VISIBLE', 'COVERED')
+                    or 'does not intersect the rendered viewport' in str(detail.get('message') or '')
+                    or 'covered by another element' in str(detail.get('message') or '')
+                )
             ):
                 failed_step = orig_steps[index]
                 fargs = failed_step.get('args') or {}
