@@ -65,6 +65,27 @@ class PrivacyAndRoutingTests(unittest.TestCase):
         self.assertFalse(decision_engine.is_sensitive_page({'url': 'https://docs.python.org/3/'}))
         self.assertTrue(decision_engine.is_sensitive_page({'url': 'https://docs.python.org/3/'}, explicit_private=True))
 
+    def test_custom_sensitive_domains_via_env_and_private_file_route_to_zdr(self):
+        env = {'BROWSER_BRIDGE_SENSITIVE_DOMAINS': 'myprivate.example, *.ops.example.net'}
+        self.assertTrue(decision_engine.is_sensitive_page({'url': 'https://myprivate.example/'}, explicit_private=False, environ=env))
+        self.assertTrue(decision_engine.is_sensitive_page({'url': 'https://sub.myprivate.example/home'}, explicit_private=False, environ=env))
+        self.assertTrue(decision_engine.is_sensitive_page({'url': 'https://panel.ops.example.net/'}, explicit_private=False, environ=env))
+        # Prefix-collision domain must NOT falsely match
+        self.assertFalse(decision_engine.is_sensitive_page({'url': 'https://notmyprivate.example/'}, environ=env))
+
+        with tempfile.TemporaryDirectory() as td:
+            df = os.path.join(td, 'sensitive-domains')
+            with open(df, 'w') as fh:
+                fh.write('# Custom private root domains\ncustom-hub.example\n*.fleet.example.org\n')
+            os.chmod(df, 0o600)
+            fenv = {'BROWSER_BRIDGE_SENSITIVE_DOMAINS_FILE': df}
+            self.assertTrue(decision_engine.is_sensitive_page({'url': 'https://app.custom-hub.example/'}, explicit_private=False, environ=fenv))
+            self.assertTrue(decision_engine.is_sensitive_page({'url': 'https://a.fleet.example.org/'}, environ=fenv))
+            self.assertFalse(decision_engine.is_sensitive_page({'url': 'https://docs.python.org/3/'}, environ=fenv))
+            # World-readable file (0644) is ignored fail-safe like key files
+            os.chmod(df, 0o644)
+            self.assertFalse(decision_engine.is_sensitive_page({'url': 'https://app.custom-hub.example/'}, environ=fenv))
+
     def test_google_payload_strips_query_and_fragment_and_routes_sensitive_to_jev(self):
         sent_to_google = []
         called = []

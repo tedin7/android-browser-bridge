@@ -46,6 +46,9 @@ DEFAULT_GOOGLE_ENV_FILES = (
     '~/.config/android-browser-bridge/google-decisions-key',
     '~/.config/subtask/env',
 )
+SENSITIVE_DOMAINS_ENV = 'BROWSER_BRIDGE_SENSITIVE_DOMAINS'
+SENSITIVE_DOMAINS_FILE_ENV = 'BROWSER_BRIDGE_SENSITIVE_DOMAINS_FILE'
+DEFAULT_SENSITIVE_DOMAINS_FILE = '~/.config/android-browser-bridge/sensitive-domains'
 MAX_KEY_FILE = 65536
 MAX_SINGLE_PASS_ELEMENTS = 240
 MAX_API_OPTIONS = 250
@@ -88,6 +91,8 @@ _COOLDOWN_LOCK = threading.Lock()
 _PROVIDER_COOLDOWN = {}  # provider_id -> monotonic expiry
 _GKEY_CACHE_LOCK = threading.Lock()
 _GKEY_CACHE = None  # (sig, key)
+_SENS_DOMAINS_LOCK = threading.Lock()
+_SENS_DOMAINS_CACHE = None  # (sig, frozenset)
 
 
 class DecisionUnavailable(RuntimeError):
@@ -247,11 +252,61 @@ def _sanitize_url_for_google(url):
         return url.strip().split('?', 1)[0].split('#', 1)[0]
 
 
-def is_sensitive_page(page, *, explicit_private=None, fields=None, elements=None):
+def _parse_sensitive_domains(text):
+    domains = set()
+    for raw_line in str(text or '').splitlines():
+        line = raw_line.split('#', 1)[0].strip()
+        if not line:
+            continue
+        for token in re.split(r'[\s,;]+', line):
+            d = token.strip().lower().lstrip('*.').rstrip('.')
+            if d and '.' in d and not any(c.isspace() or not c.isprintable() for c in d):
+                domains.add(d)
+    return frozenset(domains)
+
+
+def _load_sensitive_domains(environ=None):
+    global _SENS_DOMAINS_CACHE
+    env = os.environ if environ is None else environ
+    domains = set(_parse_sensitive_domains(env.get(SENSITIVE_DOMAINS_ENV) or ''))
+    path = env.get(SENSITIVE_DOMAINS_FILE_ENV) or DEFAULT_SENSITIVE_DOMAINS_FILE
+    if path:
+        expanded = Path(path).expanduser()
+        try:
+            st = os.stat(expanded, follow_symlinks=False)
+        except OSError:
+            st = None
+        if st is not None and stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and not (st.st_mode & 0o077) and st.st_size <= MAX_KEY_FILE:
+            sig = (str(expanded), st.st_dev, st.st_ino, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_mode, st.st_uid)
+            file_domains = None
+            if environ is None:
+                with _SENS_DOMAINS_LOCK:
+                    if _SENS_DOMAINS_CACHE is not None and _SENS_DOMAINS_CACHE[0] == sig:
+                        file_domains = _SENS_DOMAINS_CACHE[1]
+            if file_domains is None:
+                text = _read_private_file(path)
+                file_domains = _parse_sensitive_domains(text or '')
+                if environ is None:
+                    with _SENS_DOMAINS_LOCK:
+                        _SENS_DOMAINS_CACHE = (sig, file_domains)
+            domains.update(file_domains)
+    return frozenset(domains)
+
+
+def _matches_sensitive_domain(host, domains):
+    if not host or not domains:
+        return False
+    h = host.lower().strip('[]').rstrip('.')
+    return any(h == d or h.endswith('.' + d) for d in domains)
+
+
+def is_sensitive_page(page, *, explicit_private=None, fields=None, elements=None, environ=None):
     """Fail-closed privacy guard: sensitive pages NEVER go to Google Free Tier.
 
     - Only non-empty `http://` or `https://` public URLs with no sensitive tokens, private
-      hosts, password inputs, or sensitive field names are considered non-sensitive.
+      hosts, user-configured sensitive domains (`BROWSER_BRIDGE_SENSITIVE_DOMAINS` /
+      `~/.config/android-browser-bridge/sensitive-domains`), password inputs, or sensitive
+      field names are considered non-sensitive.
     - `explicit_private=True` is strictly additive (`explicit_private=False` can NEVER downgrade).
     """
     if explicit_private is True:
@@ -275,6 +330,8 @@ def is_sensitive_page(page, *, explicit_private=None, fields=None, elements=None
         return True
     host = (parts.hostname or '').rstrip('.')
     if _is_private_host(host):
+        return True
+    if _matches_sensitive_domain(host, _load_sensitive_domains(environ)):
         return True
     if _SENSITIVE_TOKEN_RE.search(host) or _SENSITIVE_TOKEN_RE.search(parts.path or '') or _SENSITIVE_TOKEN_RE.search(parts.fragment or ''):
         return True
@@ -836,7 +893,7 @@ def decide_step(*, goal, page, elements, new_elements=None, check_arrival=True,
                 check_blocker=True, fields=None, submit=False, private=None,
                 provider=None, ensemble=True, completed_steps=None, environ=None, timeout=15):
     """Run one unified multi-question Decision API pass with privacy guard & calibrated ensemble."""
-    sensitive = is_sensitive_page(page, explicit_private=private, fields=fields, elements=elements)
+    sensitive = is_sensitive_page(page, explicit_private=private, fields=fields, elements=elements, environ=environ)
     extra_queries = list(fields.keys()) if isinstance(fields, dict) else None
     indexed_elements = prune_candidates(goal, elements, extra_queries=extra_queries)
     blockers = _blocker_candidates(elements) if check_blocker else []
@@ -987,7 +1044,7 @@ def extract_answer(extract_prompt, page, *, private=None, environ=None, timeout=
     text = str(page.get('text') or '').strip()
     if not text:
         return None
-    if is_sensitive_page(page, explicit_private=private) or not google_available(environ):
+    if is_sensitive_page(page, explicit_private=private, environ=environ) or not google_available(environ):
         return text[:400]
     try:
         key = resolve_google_key(environ)
