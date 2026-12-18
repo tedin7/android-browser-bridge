@@ -109,7 +109,7 @@ TOOLS.extend([
  {'name':'browser_step','description':'Execute a bounded fixed workflow on one tab under an extension-owned lease, then verify explicit conditions. No automatic action retries.',
   'inputSchema':{'type':'object','required':['device','plan'],'additionalProperties':False,'properties':{'device':{'type':'string'},'plan':{'type':'object'}}}},
  {'name':'browser_goal','description':'Autonomous 1-call navigation, form-fill (fields+submit), blocker dismissal & extraction via fast Decision APIs (Google gemini-decision-2 / ZDR Jev) + local ActionCache. Returns arrived (with optional extracted answer) or compact needs_decision.',
-  'inputSchema':{'type':'object','required':['device','tabId','goal'],'additionalProperties':False,'properties':{'device':{'type':'string'},'tabId':{'type':'integer'},'goal':{'type':'string','maxLength':300},'maxSteps':{'type':'integer','maximum':7},'skipArrivalCheck':{'type':'boolean'},'fields':{'type':'object'},'submit':{'type':'boolean'},'extract':{'type':'string','maxLength':300},'dismissBlockers':{'type':'boolean'},'visualFallback':{'type':'boolean'},'private':{'type':'boolean'},'provider':{'type':'string','enum':['auto','google','jev','hybrid','local']}}}},
+  'inputSchema':{'type':'object','required':['device','tabId','goal'],'additionalProperties':False,'properties':{'device':{'type':'string'},'tabId':{'type':'integer'},'goal':{'type':'string','maxLength':300},'maxSteps':{'type':'integer','maximum':7},'skipArrivalCheck':{'type':'boolean'},'fields':{'type':'object'},'submit':{'type':'boolean'},'stopAfterFill':{'type':'boolean'},'extract':{'type':'string','maxLength':300},'dismissBlockers':{'type':'boolean'},'visualFallback':{'type':'boolean'},'private':{'type':'boolean'},'provider':{'type':'string','enum':['auto','google','jev','hybrid','local']},'speed':{'type':'string','enum':['balanced','fastest']}}}},
  {'name':'browser_contract','description':'Discover the precise input schema, effects and platform limits of one fixed operation.',
   'inputSchema':{'type':'object','required':['operation'],'additionalProperties':False,'properties':{'operation':{'type':'string','enum':sorted(OPERATIONS)}}}},
  {'name':'browser_macro','description':'Run a 1-turn compound workflow (open_and_read, navigate_and_read, click_and_confirm_modal, click_and_wait, choose_option, fill_form, act_and_observe, read_tabs).',
@@ -604,6 +604,7 @@ def run_goal_tool(url, token, args):
         raise ValueError('browser_goal needs an integer tabId and a goal of 1..300 characters')
     def run(op, values):
         return execute_browser_command(url, token, device, op, values)
+    run._supports_batch_click_read = True
     def read(op, values):
         with COMMAND_ORDER.enter(device, op, values):
             res = run_command(url, token, device, op, values, request=broker_api)

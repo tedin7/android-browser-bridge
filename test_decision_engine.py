@@ -869,6 +869,134 @@ class StaleRefAndFusedMacroSafetyTests(unittest.TestCase):
         self.assertEqual(st['clicked'], ['old1', 'new1'])
         self.assertEqual(res['path'][0]['recovery'], 'stale_ref_reread')
 
+    def test_action_cache_terminal_dest_url_skips_arrived_api_call_and_fails_closed_on_redirect(self):
+        cache = action_cache.ActionCache()
+        pages = {
+            'start': {'url': 'https://docs.example.org/', 'title': 'Home', 'readyState': 'complete', 'text': 'Welcome home with full docs', 'elements': [_el('e1', 'Support', tag='a', href='/support')]},
+            'dest': {'url': 'https://docs.example.org/support', 'title': 'Support', 'readyState': 'complete', 'text': 'Support center full content and help articles available here for all users', 'elements': [_el('s1', 'FAQ'), _el('s2', 'Email'), _el('s3', 'Docs'), _el('s4', 'Status'), _el('s5', 'Chat'), _el('s6', 'Ticket'), _el('s7', 'Home')]},
+            'login': {'url': 'https://docs.example.org/login', 'title': 'Sign in', 'readyState': 'complete', 'text': 'Please sign in to access support', 'elements': [_el('l1', 'Login')]},
+        }
+        cur = {'k': 'start'}
+        def read_fn(op, args): return dict(pages[cur['k']])
+        def run_fn(op, values):
+            cur['k'] = 'dest'
+            return {'ok': True}
+
+        api_calls = {'n': 0}
+        class Engine:
+            def available(self): return True
+            def decide_step(self, **kw):
+                api_calls['n'] += 1
+                if kw['page']['url'].endswith('/support'):
+                    return {'provider': 'gemini-decision-2', 'arrived': 0.98}
+                if kw['page']['url'].endswith('/login'):
+                    return {'provider': 'jev-1.16.0', 'arrived': 0.02, 'pick_index': None, 'pick_probability': 0.1}
+                return {'provider': 'gemini-decision-2', 'arrived': 0.05, 'pick_index': 0, 'pick_probability': 0.99}
+
+        # 1) Cold run: 2 API calls (pick + arrived), commits terminal hop into ActionCache
+        res1 = goal_step.run_goal(run_fn, read_fn, {'tabId': 1, 'goal': 'open Support'}, jev=Engine(), cache=cache)
+        self.assertEqual(res1['state'], 'arrived')
+        self.assertEqual(api_calls['n'], 2)
+
+        # 2) Repeat run landing on exact canonical dest_url: ZERO Decision API calls!
+        cur['k'] = 'start'
+        api_calls['n'] = 0
+        res2 = goal_step.run_goal(run_fn, read_fn, {'tabId': 1, 'goal': 'open Support'}, jev=Engine(), cache=cache)
+        self.assertEqual(res2['state'], 'arrived')
+        self.assertEqual(res2['path'][0]['how'], 'action_cache')
+        self.assertEqual(api_calls['n'], 0)
+
+        # 3) Fail-closed: if click unexpectedly redirects to /login instead of /support, MUST invoke Decision API!
+        cur['k'] = 'start'
+        api_calls['n'] = 0
+        def redirect_run(op, values):
+            cur['k'] = 'login'
+            return {'ok': True}
+        res3 = goal_step.run_goal(redirect_run, read_fn, {'tabId': 1, 'goal': 'open Support'}, jev=Engine(), cache=cache)
+        self.assertEqual(res3['state'], 'needs_decision')
+        self.assertEqual(api_calls['n'], 1)
+
+    def test_speed_fastest_routes_public_pages_to_jev_single_call_without_ensemble(self):
+        called = []
+        def fake_google(*a, **kw):
+            called.append('google')
+            return {'arrived': {'noul': 0.05}, 'pick': {'choice': 'e0', 'probabilities': {'e0': 0.95}}}, 'gemini-decision-2', {}
+        def fake_jev(*a, **kw):
+            called.append('jev')
+            # Grey-zone score (0.60) would normally trigger ensemble in balanced mode, but NOT in fastest!
+            return {'arrived': {'noul': 0.05}, 'pick': {'choice': 'e0', 'probabilities': {'e0': 0.60}}}, 'jev-1.16.0', {}
+
+        with patch.object(decision_engine, 'google_available', return_value=True), \
+             patch.object(decision_engine, 'jev_available', return_value=True), \
+             patch.object(decision_engine, '_call_google_decisions', side_effect=fake_google), \
+             patch.object(decision_engine, '_call_jev_decisions', side_effect=fake_jev):
+            res = decision_engine.decide_step(
+                goal='open docs',
+                page={'url': 'https://docs.example.org/', 'title': 'Docs', 'text': 'Public'},
+                elements=[_el('e1', 'Tutorial', tag='a', href='/tutorial')],
+                speed='fastest',
+            )
+        self.assertEqual(called, ['jev'])
+        self.assertEqual(res['provider'], 'jev-1.16.0')
+
+    def test_fused_click_read_uses_single_batch_rtt_on_buttons_and_never_replays_click_on_nav_unload(self):
+        # 1) Non-navigating button: fused 1-RTT batch [click, read] -> ZERO separate dispatch('read') after click!
+        ops = []
+        def batch_run(op, values):
+            ops.append((op, [s['op'] for s in values['steps']] if op == 'batch' else None))
+            return {
+                'completed': 2,
+                'results': [
+                    {'op': 'click', 'result': {'ok': True}},
+                    {'op': 'read', 'result': {'url': 'https://app.test/', 'title': 'App', 'readyState': 'complete', 'text': 'Dialog open', 'elements': [_el('ok', 'Confirm')]}},
+                ],
+            }
+        batch_run._supports_batch_click_read = True
+        def read_should_not_run(op, args):
+            raise AssertionError('Post-click read should have been fused into batch!')
+
+        click_res, after = goal_step._click_and_read(
+            batch_run, read_should_not_run, {'tabId': 1}, _el('b1', 'Open modal', tag='button'),
+            before_url='https://app.test/', expect_nav=False, device='dev',
+        )
+        self.assertTrue(click_res['ok'])
+        self.assertEqual(after['text'], 'Dialog open')
+        self.assertEqual(ops, [('batch', ['click', 'read'])])
+
+        # 2) If step 0 (click) succeeded and step 1 (read) failed due to navigation unload: NEVER replay click!
+        ops2 = []
+        def unload_batch_run(op, values):
+            ops2.append(op)
+            return {
+                'completed': 1,
+                'results': [{'op': 'click', 'result': {'ok': True}}],
+                'error': {'index': 1, 'code': 'PAGE_UNLOADED', 'message': 'tab navigated'},
+            }
+        unload_batch_run._supports_batch_click_read = True
+        def fallback_read(op, args):
+            ops2.append('fallback_read')
+            return {'url': 'https://app.test/next', 'title': 'Next', 'readyState': 'complete', 'text': 'Arrived at next page with full content loaded cleanly', 'elements': [_el(f'x{i}', f'Item {i}') for i in range(8)]}
+
+        click_res2, after2 = goal_step._click_and_read(
+            unload_batch_run, fallback_read, {'tabId': 1}, _el('b2', 'Continue', tag='button'),
+            before_url='https://app.test/', expect_nav=False,
+        )
+        self.assertEqual(ops2, ['batch', 'fallback_read'])
+        self.assertEqual(after2['url'], 'https://app.test/next')
+
+        # 3) Navigating <a href="..."> link stays non-fused (click then read) to avoid mid-batch unload
+        ops3 = []
+        def link_run(op, values):
+            ops3.append(op)
+            return {'ok': True}
+        link_run._supports_batch_click_read = True
+        _, after3 = goal_step._click_and_read(
+            link_run, fallback_read, {'tabId': 1}, _el('a1', 'Next', tag='a', href='/next'),
+            before_url='https://app.test/', expect_nav=True,
+        )
+        self.assertEqual(ops3, ['click'])
+        self.assertEqual(after3['url'], 'https://app.test/next')
+
 
 if __name__ == '__main__':
     unittest.main()

@@ -25,12 +25,16 @@ _VALIDATION_ERR_RE = re.compile(
 )
 
 
-def _accepts_completed_steps(fn):
+def _accepts_kw(fn, kw_name):
     try:
         params = inspect.signature(fn).parameters.values()
     except (TypeError, ValueError):
         return False
-    return any(p.name == 'completed_steps' or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+    return any(p.name == kw_name or p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
+
+
+def _accepts_completed_steps(fn):
+    return _accepts_kw(fn, 'completed_steps')
 
 
 def _has_new_validation_error(before_text, after_text):
@@ -123,6 +127,65 @@ def _read_after_click(dispatch, tab, *, before_url=None, before_keys=None, befor
             if time.monotonic() >= deadline:
                 raise last_err
             time.sleep(0.12)
+
+
+def _click_and_read(run, dispatch, tab, chosen, *, before_url=None, before_keys=None, before_text=None,
+                    expect_nav=False, elements=240, max_wait=2.0, device=''):
+    """Click `chosen` and return (click_result, post_click_page).
+
+    For non-navigating controls when `run` supports batch fusion, fuses `click` + `read`
+    into ONE single broker RTT (Skydive-class 1-RTT DOM perception). Never replays a click
+    if step 0 succeeded and step 1 (`read`) failed due to an unexpected navigation unload.
+    """
+    if not expect_nav and getattr(run, '_supports_batch_click_read', False):
+        read_args = {'text': True, 'maxElements': elements, 'selectors': False, 'textLimit': 600}
+        batch_res = run('batch', {
+            **tab,
+            'steps': [
+                {'op': 'click', 'args': {'ref': chosen['ref'], 'waitForSettle': True}},
+                {'op': 'read', 'args': read_args},
+            ],
+        })
+        if isinstance(batch_res, dict) and batch_res.get('error'):
+            err = batch_res['error']
+            err_idx = err.get('index') if isinstance(err, dict) else None
+            err_code = str(err.get('code') or 'ACTION_ERROR') if isinstance(err, dict) else 'ACTION_ERROR'
+            err_msg = str(err.get('message') or 'click failed') if isinstance(err, dict) else str(err)
+            raw_res = batch_res.get('results') or []
+            if err_idx != 1 or len(raw_res) < 1:
+                raise RuntimeError(f'{err_code}: {err_msg}')
+            # Step 0 (click) succeeded; step 1 (read) failed (e.g. button triggered navigation unload).
+            # Never replay the click — simply read the settled destination page.
+            click_res = raw_res[0].get('result') if isinstance(raw_res[0], dict) else {'ok': True}
+            after = _read_after_click(
+                dispatch, tab, before_url=before_url, before_keys=before_keys,
+                before_text=before_text, expect_nav=True, elements=elements, max_wait=max_wait,
+            )
+            return click_res, after
+        if isinstance(batch_res, dict) and isinstance(batch_res.get('results'), list) and len(batch_res['results']) >= 2:
+            r0, r1 = batch_res['results'][0], batch_res['results'][1]
+            click_res = r0.get('result') if isinstance(r0, dict) else {'ok': True}
+            after = r1.get('result') if isinstance(r1, dict) and isinstance(r1.get('result'), dict) else None
+            if after is not None:
+                if device and isinstance(tab.get('tabId'), int) and not isinstance(tab.get('tabId'), bool):
+                    action_cache.REF_INDEX.remember(device, tab['tabId'], after)
+                # If the button triggered a SPA route pushState into a loading skeleton, wait for hydration.
+                if (
+                    'readyState' in after
+                    and before_url and after.get('url') and after.get('url') != before_url
+                    and _looks_loading(after, visible_elements(after))
+                ):
+                    after = _read_after_click(
+                        dispatch, tab, before_url=before_url, before_keys=before_keys,
+                        before_text=before_text, expect_nav=False, elements=elements, max_wait=max_wait,
+                    )
+                return click_res, after
+    click_res = run('click', {**tab, 'ref': chosen['ref']})
+    after = _read_after_click(
+        dispatch, tab, before_url=before_url, before_keys=before_keys,
+        before_text=before_text, expect_nav=expect_nav, elements=elements, max_wait=max_wait,
+    )
+    return click_res, after
 
 
 def _criteria(elements):
@@ -317,6 +380,8 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
     visual_fallback = bool(args.get('visualFallback', False))
     explicit_private = args.get('private') if 'private' in args else None
     requested_provider = args.get('provider')
+    requested_speed = args.get('speed')
+    click_max_wait = 1.2 if str(requested_speed or '').strip().lower() == 'fastest' else 2.0
     # When caller supplies `fields`, stop cleanly after filling (+ optional submit) by default
     # so we never loop back into clicking inputs on the form we just submitted.
     # Callers running a multi-page flow after login/submit can pass `stopAfterFill: False`.
@@ -361,9 +426,22 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
 
         def finish_arrived(prob, cur_page=None, include_text=False):
             p = page if cur_page is None else cur_page
-            if act_cache is not None:
-                for hop_from, hop_to, hop_el in pending_cache_hops:
-                    act_cache.put(hop_from, goal, hop_el, expect_url_change=True, dest_url=hop_to, scope=cache_scope)
+            if act_cache is not None and pending_cache_hops:
+                final_pat = action_cache.normalize_url_pattern(p.get('url') or '')
+                accepts_terminal = _accepts_kw(act_cache.put, 'terminal')
+                last_idx = len(pending_cache_hops) - 1
+                for h_i, (hop_from, hop_to, hop_el) in enumerate(pending_cache_hops):
+                    is_term = (
+                        h_i == last_idx
+                        and bool(final_pat[1])
+                        and action_cache.normalize_url_pattern(hop_to) == final_pat
+                    )
+                    put_kw = {'expect_url_change': True, 'dest_url': hop_to, 'scope': cache_scope}
+                    if accepts_terminal:
+                        put_kw['terminal'] = is_term
+                        if is_term and _accepts_kw(act_cache.put, 'arrived_prob'):
+                            put_kw['arrived_prob'] = prob
+                    act_cache.put(hop_from, goal, hop_el, **put_kw)
             res = {**_base_for(p), 'state': 'arrived', 'probability': round(prob, 2)}
             if include_text and explicit_private is not True and not was_sensitive:
                 res['textStart'] = (p.get('text') or '')[:300]
@@ -373,16 +451,26 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
             return res
 
         # Tier 0 Fast-Path: ActionCache hit (0ms, 0 API tokens) ONLY for exact-URL verified
-        # non-terminal URL-changing hops (exact canonical URL prevents collisions with terminal pages).
+        # URL-changing hops. If a hop was verified terminal and lands on the exact canonical
+        # destination URL without loading skeleton, skip the redundant `arrived?` API call (~190ms!).
         if not fields_pending and steps < max_steps and elements and act_cache is not None:
-            cached_idx = act_cache.get(page.get('url') or '', goal, elements, scope=cache_scope)
+            if hasattr(act_cache, 'get_entry'):
+                cache_hit = act_cache.get_entry(page.get('url') or '', goal, elements, scope=cache_scope)
+                cached_idx, cache_meta = cache_hit if cache_hit is not None else (None, {})
+            else:
+                cached_idx, cache_meta = act_cache.get(page.get('url') or '', goal, elements, scope=cache_scope), {}
             if cached_idx is not None:
                 chosen = elements[cached_idx]
                 before_url = page.get('url')
                 before_keys = {_key(e) for e in all_visible}
                 before_text = (page.get('text') or '')[:300]
                 try:
-                    result = run('click', {**tab, 'ref': chosen['ref']})
+                    result, after = _click_and_read(
+                        run, dispatch, tab, chosen,
+                        before_url=before_url, before_keys=before_keys, before_text=before_text,
+                        expect_nav=_is_navigating_link(chosen), elements=240, max_wait=click_max_wait,
+                        device=cache_scope,
+                    )
                 except RuntimeError as click_err:
                     act_cache.invalidate(before_url or '', goal, scope=cache_scope)
                     if 'STALE_REFERENCE' in str(click_err) and stale_retries < MAX_STALE_RETRIES:
@@ -408,12 +496,18 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                 if recovery:
                     outcome['recovery'] = recovery['recovery']
                 path.append(outcome)
-                after = _read_after_click(
-                    dispatch, tab, before_url=before_url, before_keys=before_keys,
-                    before_text=before_text, expect_nav=_is_navigating_link(chosen), elements=240,
-                )
                 cached_page = after
                 if after.get('url') != before_url:
+                    dest_pat = cache_meta.get('dest_pattern')
+                    if (
+                        cache_meta.get('terminal')
+                        and dest_pat
+                        and action_cache.normalize_url_pattern(after.get('url') or '') == dest_pat
+                        and not _looks_loading(after, visible_elements(after))
+                    ):
+                        last_provider = last_provider or 'action_cache'
+                        cached_prob = cache_meta.get('arrived_prob')
+                        return finish_arrived(cached_prob if isinstance(cached_prob, (int, float)) else 0.95, cur_page=after)
                     new_keys = set()
                     tried_refs.clear()
                     hidden_retries = 0
@@ -456,6 +550,8 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
             )
             if path and _accepts_completed_steps(engine.decide_step):
                 decide_kwargs['completed_steps'] = path
+            if requested_speed and _accepts_kw(engine.decide_step, 'speed'):
+                decide_kwargs['speed'] = requested_speed
             decision = engine.decide_step(**decide_kwargs)
         except Exception:
             return handover('jev_unavailable')
@@ -634,9 +730,15 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
         before_url = page.get('url')
         before_keys = {_key(e) for e in all_visible}
         before_text = (page.get('text') or '')[:300]
+        expect_nav = _is_navigating_link(chosen)
         stale_recovered = False
+        after = None
         try:
-            result = run('click', {**tab, 'ref': chosen['ref']})
+            result, after = _click_and_read(
+                run, dispatch, tab, chosen,
+                before_url=before_url, before_keys=before_keys, before_text=before_text,
+                expect_nav=expect_nav, elements=240, max_wait=click_max_wait, device=cache_scope,
+            )
         except RuntimeError as click_err:
             if 'STALE_REFERENCE' in str(click_err):
                 # SPA re-rendered between read and click (actionMayHaveOccurred=False): re-read and
@@ -652,7 +754,12 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
                         )
                         if same_el is not None:
                             try:
-                                result = run('click', {**tab, 'ref': same_el['ref']})
+                                result, after = _click_and_read(
+                                    run, dispatch, tab, same_el,
+                                    before_url=before_url, before_keys=before_keys, before_text=before_text,
+                                    expect_nav=_is_navigating_link(same_el), elements=240, max_wait=click_max_wait,
+                                    device=cache_scope,
+                                )
                                 chosen = same_el
                                 stale_recovered = True
                             except RuntimeError as retry_err:
@@ -716,11 +823,12 @@ def run_goal(run, dispatch, args, *, jev=None, cache=None):
             outcome['recovery'] = 'stale_ref_reread'
         path.append(outcome)
 
-        # Reuse post-click read as next iteration's page (eliminates 50% of broker reads!)
-        after = _read_after_click(
-            dispatch, tab, before_url=before_url, before_keys=before_keys,
-            before_text=before_text, expect_nav=_is_navigating_link(chosen), elements=240,
-        )
+        # Reuse post-click read (already fused in 1 RTT for non-navigating controls!)
+        if after is None:
+            after = _read_after_click(
+                dispatch, tab, before_url=before_url, before_keys=before_keys,
+                before_text=before_text, expect_nav=expect_nav, elements=240, max_wait=click_max_wait,
+            )
         cached_page = after
         if after.get('url') != before_url:
             if before_url and after.get('url'):

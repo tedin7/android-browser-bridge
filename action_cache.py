@@ -61,8 +61,8 @@ class ActionCache:
         origin, route = normalize_url_pattern(url)
         return (str(scope or ''), origin, route, normalize_goal(goal))
 
-    def get(self, url, goal, elements, *, scope=''):
-        """Return matching index in `elements` if verified non-terminal cached hop matches uniquely."""
+    def get_entry(self, url, goal, elements, *, scope=''):
+        """Return (matching_index, meta_dict) if verified cached hop matches uniquely, else None."""
         key = self._key(url, goal, scope=scope)
         if not key[1] or not key[3]:
             return None
@@ -77,6 +77,11 @@ class ActionCache:
                 return None
             self._entries.move_to_end(key)
             sig = entry['sig']
+            meta = {
+                'dest_pattern': entry.get('dest_pattern'),
+                'terminal': bool(entry.get('terminal')),
+                'arrived_prob': entry.get('arrived_prob'),
+            }
         matches = []
         for idx, el in enumerate(elements):
             if (
@@ -88,17 +93,23 @@ class ActionCache:
         if len(matches) == 1:
             with self._lock:
                 self.hits += 1
-            return matches[0]
+            return matches[0], meta
         with self._lock:
             self.misses += 1
         return None
 
-    def put(self, url, goal, element, *, expect_url_change=True, dest_url=None, scope=''):
+    def get(self, url, goal, elements, *, scope=''):
+        """Return matching index in `elements` if verified non-terminal cached hop matches uniquely."""
+        hit = self.get_entry(url, goal, elements, scope=scope)
+        return hit[0] if hit is not None else None
+
+    def put(self, url, goal, element, *, expect_url_change=True, dest_url=None, terminal=False, arrived_prob=None, scope=''):
         """Record a verified URL-changing hop. Never stores hops where source == destination."""
         key = self._key(url, goal, scope=scope)
         if not key[1] or not key[3] or not isinstance(element, dict) or not expect_url_change:
             return
-        if dest_url is not None and normalize_url_pattern(dest_url) == normalize_url_pattern(url):
+        dest_pat = normalize_url_pattern(dest_url) if dest_url is not None else None
+        if dest_pat is not None and dest_pat == normalize_url_pattern(url):
             return
         name = str(element.get('name') or '').strip()
         if not name:
@@ -108,8 +119,15 @@ class ActionCache:
             'tag': str(element.get('tag') or '').lower(),
             'href_route': normalize_url_pattern(element.get('href') or '')[1] if element.get('href') else '',
         }
+        is_terminal = bool(terminal and dest_pat is not None and dest_pat[1])
         with self._lock:
-            self._entries[key] = {'sig': sig, 'expires': self._clock() + self.ttl_seconds}
+            self._entries[key] = {
+                'sig': sig,
+                'dest_pattern': dest_pat if (dest_pat and dest_pat[1]) else None,
+                'terminal': is_terminal,
+                'arrived_prob': float(arrived_prob) if (is_terminal and isinstance(arrived_prob, (int, float)) and not isinstance(arrived_prob, bool)) else None,
+                'expires': self._clock() + self.ttl_seconds,
+            }
             self._entries.move_to_end(key)
             while len(self._entries) > self.max_entries:
                 self._entries.popitem(last=False)

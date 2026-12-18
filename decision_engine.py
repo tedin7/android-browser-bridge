@@ -49,6 +49,7 @@ DEFAULT_GOOGLE_ENV_FILES = (
 SENSITIVE_DOMAINS_ENV = 'BROWSER_BRIDGE_SENSITIVE_DOMAINS'
 SENSITIVE_DOMAINS_FILE_ENV = 'BROWSER_BRIDGE_SENSITIVE_DOMAINS_FILE'
 DEFAULT_SENSITIVE_DOMAINS_FILE = '~/.config/android-browser-bridge/sensitive-domains'
+DECISION_SPEED_ENV = 'BROWSER_BRIDGE_DECISION_SPEED'
 MAX_KEY_FILE = 65536
 MAX_SINGLE_PASS_ELEMENTS = 240
 MAX_API_OPTIONS = 250
@@ -787,9 +788,10 @@ def _call_jev_decisions(page, new_elements, questions, *, completed_steps=None, 
         raise DecisionUnavailable(str(exc)) from None
 
 
-def _provider_order(*, sensitive, requested_provider=None, environ=None):
+def _provider_order(*, sensitive, requested_provider=None, speed=None, environ=None):
     env = os.environ if environ is None else environ
     pref = (requested_provider or env.get('BROWSER_BRIDGE_DECISION_PROVIDER') or 'auto').strip().lower()
+    eff_speed = (speed or env.get(DECISION_SPEED_ENV) or 'balanced').strip().lower()
     allow_google_private = env.get('BROWSER_BRIDGE_ALLOW_GOOGLE_PRIVATE') == '1'
     can_google = (not sensitive or allow_google_private) and google_available(environ)
     can_jev = jev_available(environ)
@@ -807,7 +809,7 @@ def _provider_order(*, sensitive, requested_provider=None, environ=None):
             order.append('google')
         return order
     order = []
-    if sensitive:
+    if sensitive or eff_speed == 'fastest':
         if can_jev:
             order.append('jev')
         if can_google:
@@ -891,7 +893,7 @@ def _combine_consensus(i1, p1, i2, p2):
 
 def decide_step(*, goal, page, elements, new_elements=None, check_arrival=True,
                 check_blocker=True, fields=None, submit=False, private=None,
-                provider=None, ensemble=True, completed_steps=None, environ=None, timeout=15):
+                provider=None, speed=None, ensemble=True, completed_steps=None, environ=None, timeout=15):
     """Run one unified multi-question Decision API pass with privacy guard & calibrated ensemble."""
     sensitive = is_sensitive_page(page, explicit_private=private, fields=fields, elements=elements, environ=environ)
     extra_queries = list(fields.keys()) if isinstance(fields, dict) else None
@@ -916,7 +918,9 @@ def decide_step(*, goal, page, elements, new_elements=None, check_arrival=True,
         if not unmatched_fields and not submit and not check_arrival and not (check_blocker and blockers):
             return {'provider': 'deterministic', 'usage': {}, 'field_picks': exact_field_picks, 'sensitive': sensitive}
 
-    order = _provider_order(sensitive=sensitive, requested_provider=provider, environ=environ)
+    env = os.environ if environ is None else environ
+    eff_speed = (speed or env.get(DECISION_SPEED_ENV) or 'balanced').strip().lower()
+    order = _provider_order(sensitive=sensitive, requested_provider=provider, speed=eff_speed, environ=environ)
     if not order:
         raise DecisionUnavailable('No decision provider available for this page')
 
@@ -960,7 +964,7 @@ def decide_step(*, goal, page, elements, new_elements=None, check_arrival=True,
     if primary_result is None:
         raise last_err or DecisionUnavailable('All decision providers failed')
 
-    if ensemble and len(order) > 1:
+    if ensemble and eff_speed != 'fastest' and len(order) > 1:
         arr = primary_result.get('arrived')
         pk_p = primary_result.get('pick_probability', 0.0)
         sub_p = primary_result.get('submit_probability', 0.0)
