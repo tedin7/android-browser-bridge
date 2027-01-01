@@ -342,4 +342,52 @@ class PersistentBootstrapTests(unittest.TestCase):
             self.assertTrue(install._probe_profile(original))
 
 
+class PrintConfigTests(unittest.TestCase):
+    def test_print_config_formats_quote_paths_and_leak_no_secrets(self):
+        import install
+        spaced_py = '/opt/my python/python3'
+        spaced_args = ['/home/u/my dir/android-browser-mcp.pyz', '--connection-file', '/home/u/private dir/conn.json']
+
+        generic = install.format_client_config('generic', spaced_py, spaced_args)
+        cursor = install.format_client_config('cursor', spaced_py, spaced_args)
+        opencode = install.format_client_config('opencode', spaced_py, spaced_args)
+
+        self.assertEqual(generic, {'mcpServers': {'android-browser': {'command': spaced_py, 'args': spaced_args}}})
+        self.assertEqual(cursor, generic)
+        self.assertEqual(opencode, {'mcp': {'android-browser': {'type': 'local', 'command': [spaced_py, *spaced_args], 'enabled': True}}})
+        for snippet in (generic, cursor, opencode):
+            encoded = json.dumps(snippet)
+            self.assertEqual(json.loads(encoded), snippet)
+            self.assertNotIn('token', encoded.lower())
+
+        with self.assertRaises(ValueError):
+            install.format_client_config('unknown', spaced_py, spaced_args)
+
+    def test_print_config_cli_is_read_only_and_emits_valid_json(self):
+        import install
+        with tempfile.TemporaryDirectory() as directory:
+            fake_home = Path(directory)
+            profile = fake_home / 'private.json'
+            profile.write_text(json.dumps({'url': 'http://127.0.0.1:8766', 'token': 'super-secret-fixture-token'}))
+            for fmt in ('generic', 'opencode', 'cursor'):
+                stdout = io.StringIO()
+                with self.subTest(fmt=fmt), \
+                     patch.object(sys, 'argv', ['install.py', '--print-config', fmt]), \
+                     patch('install.Path.home', return_value=fake_home), \
+                     patch('install.discover_connection_profile', return_value=profile), \
+                     patch('install._install_package') as install_pkg, \
+                     patch('install._write_config') as write_cfg, \
+                     contextlib.redirect_stdout(stdout):
+                    install.main()
+                    install_pkg.assert_not_called()
+                    write_cfg.assert_not_called()
+                    text = stdout.getvalue()
+                    parsed = json.loads(text)
+                    self.assertNotIn('super-secret-fixture-token', text)
+                    if fmt == 'opencode':
+                        self.assertIn('mcp', parsed)
+                    else:
+                        self.assertIn('mcpServers', parsed)
+
+
 if __name__=='__main__':unittest.main()

@@ -10,7 +10,11 @@ own broker; one extension can connect to up to sixteen independent servers.
    described in the [Firefox installation guide](FIREFOX.md).
 2. Give your Linux assistant the repository URL and ask it to follow
    [INSTALL_WITH_LLM.md](INSTALL_WITH_LLM.md). In Codex, `python3 install.py --codex`
-   installs and registers the client and browser instructions.
+   installs and registers the client and browser instructions. For other MCP
+   clients, run `python3 install.py --print-config generic`,
+   `python3 install.py --print-config opencode`, or
+   `python3 install.py --print-config cursor` to print a read-only JSON snippet
+   without editing client configs.
 3. Make the broker reachable from your tablet. Different networks require a
    reachable HTTPS endpoint with a valid certificate. See [NETWORKING.md](NETWORKING.md).
    The tablet connects outwards; no incoming Android port, ADB or VPN is required.

@@ -538,6 +538,15 @@ def rollback_package(backup):
     return {"restored": str(target), "source": str(backup), "backup": str(preserved) if preserved else None}
 
 
+def format_client_config(fmt, command, args, name="android-browser"):
+    """Return a JSON-serializable MCP client config snippet with no credentials."""
+    if fmt in ("generic", "cursor"):
+        return {"mcpServers": {name: {"command": command, "args": list(args)}}}
+    if fmt == "opencode":
+        return {"mcp": {name: {"type": "local", "command": [command, *args], "enabled": True}}}
+    raise ValueError(f"Unsupported config format: {fmt}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--codex", action="store_true", help="Discover the connection and register this MCP automatically in Codex")
@@ -549,8 +558,26 @@ def main():
     parser.add_argument("--token-file", help="Existing private admin token file; required with --attach")
     parser.add_argument("--listen", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=None, help="Owner port; automatic Codex bootstrap chooses a free port by default")
+    parser.add_argument("--print-config", choices=("generic", "opencode", "cursor"), help="Print a read-only JSON MCP config snippet for the chosen client and exit")
     parser.add_argument("--rollback-package", metavar="BACKUP", help="Restore one validated installer-created package backup; leave credentials and configuration untouched")
     args = parser.parse_args()
+    if args.print_config:
+        if args.codex or args.claude or args.auto or args.scoped_clients or args.attach or args.token_file or args.rollback_package:
+            parser.error("--print-config is read-only and cannot be combined with installation or registration options")
+        if args.url:
+            validate_origin(args.url)
+        destination = Path.home() / ".local/share/android-browser-bridge"
+        target = destination / "android-browser-mcp.pyz"
+        command_args = [str(target)]
+        profile_file = discover_connection_profile()
+        if profile_file:
+            command_args += ["--connection-file", str(profile_file)]
+        else:
+            command_args += ["--listen", args.listen, "--port", str(args.port if args.port is not None else 8766)]
+            if args.url:
+                command_args += ["--url", args.url]
+        print(json.dumps(format_client_config(args.print_config, sys.executable, command_args), indent=2))
+        return
     if args.rollback_package:
         if args.codex or args.claude or args.auto or args.scoped_clients or args.url or args.attach or args.token_file or args.port is not None or args.listen != "127.0.0.1":
             parser.error("--rollback-package must be used without installation or registration options")
