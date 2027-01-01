@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 320" width="800" height="320" role="img" aria-label="Android Browser Bridge measured latency and compact DOM payload benchmarks">
+  <title>Android Browser Bridge Measured Benchmarks</title>
+  <rect width="800" height="320" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <text x="28" y="32" fill="#f0f6fc" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Measured Latency &amp; Compact DOM Payload (OnePlus Pad 3)</text>
+  <rect x="525" y="19" width="12" height="10" rx="2" fill="#484f58"/>
+  <text x="542" y="28" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">Baseline</text>
+  <rect x="625" y="19" width="12" height="10" rx="2" fill="#22d3ee"/>
+  <text x="642" y="28" fill="#c9d1d9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">v0.2.2</text>
+  <rect x="700" y="19" width="12" height="10" rx="2" fill="#34d399"/>
+  <text x="717" y="28" fill="#c9d1d9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">Compact</text>
+
+  <!-- Section A -->
+  <text x="28" y="58" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="700">MEDIAN LATENCY (ms) · v0.1.2 → v0.2.2 (12 samples, loopback HTTP)</text>
+  <line x1="28" y1="66" x2="772" y2="66" stroke="#21262d" stroke-width="1"/>
+
+  <text x="28" y="88" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">tabs</text>
+  <rect x="190" y="74" width="355" height="9" rx="3" fill="#484f58"/>
+  <rect x="190" y="86" width="5" height="9" rx="2" fill="#22d3ee"/>
+  <text x="560" y="82" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">935.05 ms</text>
+  <text x="560" y="94" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">6.24 ms (−99.3%)</text>
+
+  <text x="28" y="116" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">click</text>
+  <rect x="190" y="102" width="355" height="9" rx="3" fill="#484f58"/>
+  <rect x="190" y="114" width="5" height="9" rx="2" fill="#22d3ee"/>
+  <text x="560" y="110" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">935.26 ms</text>
+  <text x="560" y="122" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">7.41 ms (−99.2%)</text>
+
+  <text x="28" y="144" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">fill</text>
+  <rect x="190" y="130" width="357" height="9" rx="3" fill="#484f58"/>
+  <rect x="190" y="142" width="5" height="9" rx="2" fill="#22d3ee"/>
+  <text x="560" y="138" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">940.27 ms</text>
+  <text x="560" y="150" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">8.42 ms (−99.1%)</text>
+
+  <text x="28" y="172" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">read</text>
+  <rect x="190" y="158" width="355" height="9" rx="3" fill="#484f58"/>
+  <rect x="190" y="170" width="6" height="9" rx="2" fill="#22d3ee"/>
+  <text x="560" y="166" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">935.07 ms</text>
+  <text x="560" y="178" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">12.32 ms (−98.7%)</text>
+
+  <!-- Section B -->
+  <text x="28" y="206" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11" font-weight="700">COMPACT DOM SIZE (UTF-8 bytes) · v0.3.1 (each row scaled to its full payload)</text>
+  <line x1="28" y1="214" x2="772" y2="214" stroke="#21262d" stroke-width="1"/>
+
+  <text x="28" y="232" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">Large DOM locate</text>
+  <rect x="190" y="222" width="355" height="7" rx="2" fill="#484f58"/>
+  <rect x="190" y="231" width="28" height="7" rx="2" fill="#34d399"/>
+  <text x="560" y="233" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">27,300 → 2,176 B (−92.03%)</text>
+
+  <text x="28" y="252" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">Large DOM read</text>
+  <rect x="190" y="242" width="355" height="7" rx="2" fill="#484f58"/>
+  <rect x="190" y="251" width="38" height="7" rx="2" fill="#34d399"/>
+  <text x="560" y="253" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">46,014 → 4,886 B (−89.38%)</text>
+
+  <text x="28" y="272" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">Lab read</text>
+  <rect x="190" y="262" width="355" height="7" rx="2" fill="#484f58"/>
+  <rect x="190" y="271" width="154" height="7" rx="2" fill="#34d399"/>
+  <text x="560" y="273" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">7,700 → 3,343 B (−56.58%)</text>
+
+  <text x="28" y="292" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11.5">Lab locate</text>
+  <rect x="190" y="282" width="355" height="7" rx="2" fill="#484f58"/>
+  <rect x="190" y="291" width="166" height="7" rx="2" fill="#34d399"/>
+  <text x="560" y="293" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5" font-weight="700">3,287 → 1,537 B (−53.24%)</text>
+
+  <text x="28" y="311" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9.5">Source: docs/VALIDATION.md · OnePlus Pad 3, Firefox Android Nightly. UTF-8 byte sizes, not exact LLM token counts.</text>
+</svg>

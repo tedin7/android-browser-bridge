@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 800 280" width="800" height="280" role="img" aria-label="Android Browser Bridge 3-step architecture flow">
+  <title>Android Browser Bridge Architecture Flow</title>
+  <rect width="800" height="280" rx="12" fill="#0d1117" stroke="#30363d" stroke-width="1.5"/>
+  <text x="28" y="34" fill="#f0f6fc" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="16" font-weight="700">Outbound-Only MCP Architecture</text>
+  <text x="772" y="34" text-anchor="end" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">no ADB · no root · no cloud relay</text>
+
+  <!-- Step 1 -->
+  <rect x="28" y="60" width="218" height="164" rx="10" fill="#161b22" stroke="#22d3ee" stroke-width="1.5"/>
+  <rect x="44" y="76" width="54" height="20" rx="4" fill="#0e3a46"/>
+  <text x="71" y="90" text-anchor="middle" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700">STEP 1</text>
+  <text x="44" y="120" fill="#f0f6fc" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Linux MCP Agents</text>
+  <text x="44" y="142" fill="#c9d1d9" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">Claude Code · Codex</text>
+  <text x="44" y="160" fill="#c9d1d9" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">OpenCode (stdio JSON-RPC)</text>
+  <line x1="44" y1="178" x2="230" y2="178" stroke="#30363d" stroke-width="1"/>
+  <text x="44" y="198" fill="#67e8f9" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">12 tools · 35 fixed ops</text>
+  <text x="44" y="213" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">compact DOM defaults</text>
+
+  <!-- Arrow 1 -->
+  <line x1="252" y1="142" x2="281" y2="142" stroke="#22d3ee" stroke-width="2"/>
+  <polygon points="281,137 290,142 281,147" fill="#22d3ee"/>
+  <text x="270" y="130" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9">stdio</text>
+
+  <!-- Step 2 -->
+  <rect x="291" y="60" width="218" height="164" rx="10" fill="#161b22" stroke="#30363d" stroke-width="1.5"/>
+  <rect x="307" y="76" width="54" height="20" rx="4" fill="#1f2937"/>
+  <text x="334" y="90" text-anchor="middle" fill="#e6edf3" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700">STEP 2</text>
+  <text x="307" y="120" fill="#f0f6fc" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Zero-Dep Broker</text>
+  <text x="307" y="142" fill="#c9d1d9" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">bridge.py (Python 3.10+)</text>
+  <text x="307" y="160" fill="#c9d1d9" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">Queue · Leases · Redaction</text>
+  <line x1="307" y1="178" x2="493" y2="178" stroke="#30363d" stroke-width="1"/>
+  <text x="307" y="198" fill="#34d399" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">0 external deps (.pyz)</text>
+  <text x="307" y="213" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">BB1 5-min single-use pair</text>
+
+  <!-- Arrow 2 -->
+  <line x1="515" y1="142" x2="544" y2="142" stroke="#34d399" stroke-width="2"/>
+  <polygon points="544,137 553,142 544,147" fill="#34d399"/>
+  <text x="533" y="130" text-anchor="middle" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="9">HTTPS</text>
+
+  <!-- Step 3 -->
+  <rect x="554" y="60" width="218" height="164" rx="10" fill="#161b22" stroke="#34d399" stroke-width="1.5"/>
+  <rect x="570" y="76" width="54" height="20" rx="4" fill="#0d3528"/>
+  <text x="597" y="90" text-anchor="middle" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10" font-weight="700">STEP 3</text>
+  <text x="570" y="120" fill="#f0f6fc" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="15" font-weight="700">Firefox Android</text>
+  <text x="570" y="142" fill="#c9d1d9" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">WebExtension v1.0.6</text>
+  <text x="570" y="160" fill="#c9d1d9" font-family="ui-sans-serif, -apple-system, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif" font-size="12">DOM · Frames · WebMCP</text>
+  <line x1="570" y1="178" x2="756" y2="178" stroke="#30363d" stroke-width="1"/>
+  <text x="570" y="198" fill="#6ee7b7" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">up to 16 paired servers</text>
+  <text x="570" y="213" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10">per-server pause &amp; revoke</text>
+
+  <text x="28" y="256" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="10.5">Optional: Kotlin Android Companion (AccessibilityService) for native dialogs &amp; real gesture taps.</text>
+</svg>

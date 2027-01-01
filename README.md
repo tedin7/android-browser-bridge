@@ -1,7 +1,12 @@
 <p align="center">
   <a href="https://tedin7.github.io/android-browser-bridge/">
-    <img src="site/headline.png" alt="Android Browser Bridge — Control real Firefox for Android over direct outbound HTTPS" width="838" />
+    <img src="site/headline.png" alt="Android Browser Bridge — Control real Firefox for Android over direct outbound HTTPS" width="800" />
   </a>
+</p>
+
+<p align="center">
+  <strong>6.2ms tabs, -89% DOM, zero ADB required.</strong><br />
+  Control real Firefox for Android from Linux MCP agents (Claude Code, Codex, OpenCode) over direct outbound HTTPS.
 </p>
 
 <p align="center">
@@ -10,8 +15,8 @@
   <a href="docs/QUICKSTART.en.md">Quickstart</a> ·
   <a href="#core-mcp-tools">12 MCP Tools</a> ·
   <a href="#measured-performance">Benchmarks</a> ·
+  <a href="#limitations">Limitations</a> ·
   <a href="CONTRIBUTING.md">Contributing</a> ·
-  <a href="PRIVACY.md">Privacy</a> ·
   <a href="SECURITY.md">Security</a>
 </p>
 
@@ -23,9 +28,12 @@
   <a href="https://github.com/tedin7/android-browser-bridge/labels/good%20first%20issue"><img src="https://img.shields.io/github/issues/tedin7/android-browser-bridge/good%20first%20issue?label=good%20first%20issues" alt="Good First Issues" /></a>
 </p>
 
-**Control real Firefox for Android from Linux MCP agents (Claude Code, Codex, OpenCode) over direct outbound HTTPS — no ADB, no root, no mandatory VPN, and no cloud relay.**
+<p align="center">
+  <a href="https://tedin7.github.io/android-browser-bridge/"><picture><source srcset="site/demo.webp" type="image/webp"><img src="site/headline.png" width="800" alt="Android Browser Bridge protocol trace demo: BB1 pair, compact read, e1 click"></picture></a>
+</p>
 
-> **Component versions:** Python broker git tags on `main` reach **`v1.1.0`**; the AMO-prepared WebExtension XPI (`extension/manifest.json`), `operations.json` (`productVersion`), and latest GitHub release are **`v1.0.6`**.
+> [!WARNING]
+> **Early-distribution caveats:** Python broker git tags on `main` reach **`v1.1.0`**, while the AMO-prepared WebExtension XPI (`extension/manifest.json`), `operations.json` (`productVersion`), and latest GitHub release are **`v1.0.6`**. Listed Mozilla Add-ons (AMO) review is pending (versions `v1.0.0`–`v1.0.3` are Mozilla-signed unlisted; standard stable Firefox for Android will not install unsigned `.xpi` files). All paired servers also share one Firefox profile and session cookies — do not pair untrusted servers.
 
 Every user runs their own lightweight Python broker on their own Linux machine and pairs their own browser with an explicit single-use consent code (`BB1.…`). Traffic moves directly between Firefox on Android and your chosen Linux endpoint(s). Multiple independent servers (up to 16) can connect to the same Firefox simultaneously, each with its own pairing card, status indicator, per-server pause, and revoke control.
 
@@ -47,6 +55,13 @@ Every user runs their own lightweight Python broker on their own Linux machine a
 
 ## Architecture
 
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/flow-dark.svg">
+    <img src="site/flow-light.svg" width="800" alt="Three-step architecture: Linux MCP agents over stdio to zero-dependency Python broker to Firefox for Android WebExtension over outbound HTTPS">
+  </picture>
+</p>
+
 ```mermaid
 flowchart LR
     MCP["MCP Clients (stdio)<br/>Claude Code · Codex · OpenCode"] <--> BRK["Linux Broker (bridge.py)<br/>Queue · Leases · Redaction"]
@@ -61,6 +76,13 @@ flowchart LR
 ---
 
 ## Measured Performance
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="site/bench-dark.svg">
+    <img src="site/bench-light.svg" width="800" alt="Measured median latency from v0.1.2 to v0.2.2 and compact DOM UTF-8 byte reductions on OnePlus Pad 3">
+  </picture>
+</p>
 
 Measured on an **OnePlus Pad 3**, **Firefox Android Nightly**, local fixture pages, and authenticated loopback HTTP (12 sequential samples; reproduced verbatim from [docs/VALIDATION.md](docs/VALIDATION.md)):
 
@@ -201,6 +223,19 @@ All 12 tools registered by `mcp_server.py` (covering 35 fixed browser operations
   * **Not a per-server browser sandbox:** All paired servers share the same Firefox profile, tabs, and authenticated cookies. Do not pair untrusted servers to a browser holding sensitive sessions.
   * **Untrusted web content & prompt injection:** Web pages read by the agent are untrusted input and may contain prompt-injection payloads. Screenshots and `read` outputs can also expose sensitive on-screen data to the connected LLM.
   * **Android OS lifecycle:** Android may suspend Firefox when backgrounded or screen-locked; 24/7 unattended uptime is not guaranteed. Closed shadow roots and privileged `about:` pages cannot be automated.
+
+---
+
+## Limitations
+
+What Android Browser Bridge does **not** do today, and when to use an established alternative instead:
+
+- **Not a general desktop or headless test runner:** If you need CI browser automation, cross-engine Chromium/WebKit testing, or arbitrary JS evaluation, use **[Playwright](https://playwright.dev/)** (or Playwright MCP).
+- **Not a full Android OS automation tool:** The WebExtension only operates web tabs inside Firefox (not `about:` pages, closed shadow roots, or native Android apps). If you need system-wide Android UI control or screen scraping, use **ADB / UIAutomator / [Appium](https://appium.io/)**. The optional Kotlin companion (`0.2.6-experimental`) covers narrow owner-approved native interactions only.
+- **No listed AMO release yet:** Standard stable Firefox for Android blocks unsigned `.xpi` files. Until listed AMO signing finishes, use Firefox Nightly (`xpinstall.signatures.required = false`) or an isolated desktop Firefox profile.
+- **Shared browser profile:** All paired servers (up to 16) share the same Firefox profile, tabs, and authenticated cookies — it is not a per-server sandbox.
+- **No 24/7 uptime guarantee:** Android may suspend backgrounded or screen-locked Firefox, and switching networks can interrupt polls.
+- **Byte reductions are not exact token counts:** Compact DOM numbers in `docs/VALIDATION.md` measure UTF-8 text bytes on local fixtures across 12 samples on one tablet, not guaranteed tokenizer savings across all sites.
 
 ---
 
