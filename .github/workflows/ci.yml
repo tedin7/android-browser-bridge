@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contracts-and-hygiene:
+    name: Contracts & Public Hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Check generated operation contracts are up to date
+        run: python3 generate_operations.py --check
+      - name: Run public hygiene check (no public IPs, emails, or secrets)
+        run: python3 -m unittest -v test_public_hygiene.py
+      - name: Check shell script syntax
+        run: |
+          bash -n scripts/termux-boot-bridge.sh
+          bash -n scripts/termux-bridge-supervisor.sh
+
+  python-tests:
+    name: Python ${{ matrix.python-version }} Unit Tests
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.10", "3.12"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Run all non-browser Python unittest suites (excluding post-build test_pyz_main.py)
+        run: |
+          python3 -c "
+          import glob, subprocess, sys
+          skip = {'test_firefox.py', 'test_multiserver_firefox.py', 'test_pyz_main.py'}
+          tests = sorted(f for f in glob.glob('test_*.py') if f not in skip)
+          print(f'Running {len(tests)} Python test modules...')
+          raise SystemExit(subprocess.call([sys.executable, '-m', 'unittest', '-v'] + tests))
+          "
+
+  node-tests:
+    name: Node Extension & Contract Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Run all Node JS/MJS test suites
+        run: |
+          for f in test_*.js test_*.mjs; do
+            echo "::group::$f"
+            node "$f"
+            echo "::endgroup::"
+          done
+
+  build-and-smoke:
+    name: Build Artifacts & MCP Smoke Tests
+    runs-on: ubuntu-latest
+    needs: [contracts-and-hygiene]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build XPI, zipapp (.pyz), and bundle
+        run: python3 build.py
+      - name: Verify zipapp help and cached-extraction tests
+        run: |
+          python3 android-browser-mcp.pyz --help
+          python3 -m unittest -v test_pyz_main.py
+      - name: Smoke test (loopback, direct HTTP, TLS)
+        run: |
+          python3 smoke_mcp.py
+          python3 smoke_mcp.py --direct
+          python3 smoke_mcp.py --tls
+
+  web-ext-lint:
+    name: Mozilla web-ext Lint
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Lint WebExtension for AMO compliance
+        run: npx --yes web-ext@10 lint --source-dir extension

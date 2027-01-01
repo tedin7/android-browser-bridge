@@ -1,0 +1,703 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Android Browser Bridge — Outbound HTTPS MCP Control for Firefox Android</title>
+  <meta name="description" content="Control real Firefox for Android from Linux MCP agents (Claude Code, Codex, OpenCode) over direct outbound HTTPS — no ADB, no root, no cloud relay, zero Python dependencies." />
+  <meta property="og:title" content="Android Browser Bridge" />
+  <meta property="og:description" content="Real Firefox for Android controlled by Linux MCP agents over direct outbound HTTPS. 6.2 ms median tabs, -89.4% compact DOM read bytes, zero dependencies." />
+  <meta property="og:image" content="https://tedin7.github.io/android-browser-bridge/site/share.png" />
+  <meta property="og:url" content="https://tedin7.github.io/android-browser-bridge/" />
+  <meta property="og:type" content="website" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:image" content="https://tedin7.github.io/android-browser-bridge/site/share.png" />
+  <meta name="theme-color" content="#070b12" />
+  <style>
+    :root {
+      --bg: #070b12;
+      --bg-elev: #0d1522;
+      --bg-card: #101a2b;
+      --line: #22344a;
+      --cyan: #22d3ee;
+      --cyan-soft: rgba(34, 211, 238, 0.12);
+      --emerald: #34d399;
+      --emerald-soft: rgba(52, 211, 153, 0.12);
+      --text: #e2ecf5;
+      --muted: #9db2c8;
+      --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+      --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, Helvetica, Arial, sans-serif;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: var(--sans);
+      font-size: 16px;
+      line-height: 1.6;
+      color: var(--text);
+      background:
+        radial-gradient(900px 420px at 12% -6%, rgba(34, 211, 238, 0.11), transparent 60%),
+        radial-gradient(800px 380px at 88% 4%, rgba(52, 211, 153, 0.09), transparent 55%),
+        var(--bg);
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .tabular { font-variant-numeric: tabular-nums; }
+    a { color: var(--cyan); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+    a:focus-visible, button:focus-visible {
+      outline: 2px solid var(--cyan);
+      outline-offset: 2px;
+    }
+
+    .wrap {
+      width: 100%;
+      max-width: 1080px;
+      margin: 0 auto;
+      padding: 0 20px;
+    }
+
+    header.nav {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: rgba(7, 11, 18, 0.88);
+      backdrop-filter: blur(10px);
+      border-bottom: 1px solid var(--line);
+    }
+    .nav-inner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      min-height: 60px;
+      flex-wrap: wrap;
+      padding: 8px 0;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      font-weight: 700;
+      color: var(--text);
+      font-size: 16px;
+    }
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: var(--emerald);
+      box-shadow: 0 0 10px var(--emerald);
+    }
+    nav.links {
+      display: flex;
+      gap: 16px;
+      flex-wrap: wrap;
+      font-size: 14px;
+    }
+    nav.links a { color: var(--muted); }
+    nav.links a:hover { color: var(--text); text-decoration: none; }
+
+    .hero {
+      padding: 56px 0 36px;
+      display: grid;
+      grid-template-columns: 1.05fr 0.95fr;
+      gap: 32px;
+      align-items: center;
+    }
+    @media (max-width: 860px) {
+      .hero { grid-template-columns: 1fr; padding-top: 36px; }
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 12px;
+      border-radius: 999px;
+      background: var(--cyan-soft);
+      border: 1px solid rgba(34, 211, 238, 0.4);
+      color: var(--cyan);
+      font-family: var(--mono);
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.04em;
+    }
+    h1 {
+      margin: 16px 0 14px;
+      font-size: clamp(2rem, 4.4vw, 3.1rem);
+      line-height: 1.1;
+      letter-spacing: -0.02em;
+      color: #edf4fa;
+    }
+    h1 span { color: var(--cyan); }
+    .lead {
+      margin: 0 0 22px;
+      color: var(--muted);
+      font-size: 17px;
+      max-width: 56ch;
+    }
+
+    .install-box {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 12px 14px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 18px;
+    }
+    .install-box code {
+      font-family: var(--mono);
+      font-size: 13px;
+      color: var(--emerald);
+      word-break: break-all;
+    }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      padding: 8px 14px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--bg-card);
+      color: var(--text);
+      font-family: var(--sans);
+      font-size: 14px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: border-color 0.15s, background 0.15s;
+      white-space: nowrap;
+    }
+    .btn:hover { border-color: var(--cyan); text-decoration: none; }
+    .btn-primary {
+      background: var(--cyan);
+      color: #06131c;
+      border-color: var(--cyan);
+    }
+    .btn-primary:hover { background: #4be0f4; }
+    .cta-row { display: flex; gap: 10px; flex-wrap: wrap; }
+
+    .video-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      overflow: hidden;
+      box-shadow: 0 20px 50px rgba(0, 0, 0, 0.45);
+    }
+    .video-card video {
+      display: block;
+      width: 100%;
+      height: auto;
+      background: var(--bg);
+    }
+    .video-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border-top: 1px solid var(--line);
+      font-size: 13px;
+      color: var(--muted);
+    }
+
+    .kpi-grid {
+      display: grid;
+      grid-template-columns: repeat(4, 1fr);
+      gap: 14px;
+      margin: 24px 0 42px;
+    }
+    @media (max-width: 760px) { .kpi-grid { grid-template-columns: repeat(2, 1fr); } }
+    @media (max-width: 420px) { .kpi-grid { grid-template-columns: 1fr; } }
+    .kpi {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 16px 18px;
+    }
+    .kpi strong {
+      display: block;
+      font-size: 28px;
+      line-height: 1.15;
+      color: var(--cyan);
+      font-variant-numeric: tabular-nums;
+    }
+    .kpi.em strong { color: var(--emerald); }
+    .kpi span { font-size: 13px; color: var(--muted); }
+
+    section { padding: 36px 0; border-top: 1px solid rgba(34, 52, 74, 0.65); }
+    section h2 {
+      margin: 0 0 8px;
+      font-size: 26px;
+      letter-spacing: -0.015em;
+      color: #edf4fa;
+    }
+    .section-sub { margin: 0 0 22px; color: var(--muted); max-width: 68ch; font-size: 15px; }
+
+    /* Interactive MCP Tool Explorer */
+    .explorer {
+      display: grid;
+      grid-template-columns: 280px 1fr;
+      gap: 16px;
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 14px;
+      padding: 16px;
+    }
+    @media (max-width: 760px) { .explorer { grid-template-columns: 1fr; } }
+    .tool-list {
+      display: grid;
+      gap: 6px;
+      max-height: 410px;
+      overflow-y: auto;
+      padding-right: 4px;
+    }
+    .tool-btn {
+      width: 100%;
+      text-align: left;
+      padding: 9px 12px;
+      border-radius: 8px;
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--muted);
+      font-family: var(--mono);
+      font-size: 13px;
+      cursor: pointer;
+    }
+    .tool-btn:hover { background: var(--bg-card); color: var(--text); }
+    .tool-btn.active {
+      background: var(--cyan-soft);
+      border-color: rgba(34, 211, 238, 0.45);
+      color: var(--cyan);
+      font-weight: 700;
+    }
+    .tool-detail {
+      background: var(--bg-card);
+      border: 1px solid var(--line);
+      border-radius: 10px;
+      padding: 20px;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    .tool-detail h3 { margin: 0; font-family: var(--mono); font-size: 20px; color: var(--emerald); }
+    .param-row { display: flex; flex-wrap: wrap; gap: 6px; }
+    .pill {
+      font-family: var(--mono);
+      font-size: 12px;
+      padding: 3px 9px;
+      border-radius: 6px;
+      background: var(--bg);
+      border: 1px solid var(--line);
+      color: var(--cyan);
+    }
+    pre.code {
+      margin: 0;
+      padding: 14px;
+      border-radius: 8px;
+      background: #060a10;
+      border: 1px solid var(--line);
+      font-family: var(--mono);
+      font-size: 13px;
+      line-height: 1.5;
+      color: var(--text);
+      overflow-x: auto;
+    }
+
+    /* Tables */
+    .table-wrap { overflow-x: auto; margin-bottom: 18px; }
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      overflow: hidden;
+      font-size: 15px;
+    }
+    th, td { padding: 12px 14px; border-bottom: 1px solid var(--line); text-align: left; }
+    th { background: var(--bg-card); color: var(--cyan); font-size: 13px; text-transform: uppercase; letter-spacing: 0.04em; }
+    td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; font-family: var(--mono); }
+    td.gain { color: var(--emerald); font-weight: 700; }
+    tr:last-child td { border-bottom: none; }
+
+    .note-box {
+      padding: 14px 16px;
+      border-left: 3px solid var(--emerald);
+      background: var(--emerald-soft);
+      border-radius: 0 10px 10px 0;
+      font-size: 14px;
+      color: var(--text);
+    }
+
+    /* Issues / Send your agent */
+    .issue-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(290px, 1fr)); gap: 14px; }
+    .issue-card {
+      background: var(--bg-elev);
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      gap: 12px;
+    }
+    .issue-card h3 { margin: 0; font-size: 15px; line-height: 1.4; color: var(--text); }
+    .issue-meta { font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+    footer {
+      padding: 36px 0 48px;
+      border-top: 1px solid var(--line);
+      color: var(--muted);
+      font-size: 14px;
+    }
+    .foot-links { display: flex; flex-wrap: wrap; gap: 16px; margin-bottom: 10px; }
+
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      * { transition: none !important; animation: none !important; }
+    }
+  </style>
+</head>
+<body>
+  <header class="nav">
+    <div class="wrap nav-inner">
+      <a class="brand" href="#top"><span class="dot" aria-hidden="true"></span>Android Browser Bridge</a>
+      <nav class="links" aria-label="Page sections">
+        <a href="#tools">12 MCP Tools</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#security">Security</a>
+        <a href="#send-agent">Send Your Agent</a>
+        <a href="https://github.com/tedin7/android-browser-bridge">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="top" class="wrap">
+    <section class="hero" style="border-top:none;">
+      <div>
+        <span class="eyebrow">OUTBOUND HTTPS · ZERO-DEP MCP</span>
+        <h1>Control real <span>Firefox for Android</span> from Linux agents.</h1>
+        <p class="lead">Direct outbound HTTPS from your phone to your own zero-dependency Python MCP broker. No ADB, no root, no mandatory VPN, and no cloud relay. Up to 16 paired servers simultaneously.</p>
+
+        <div class="install-box">
+          <code id="install-cmd">git clone https://github.com/tedin7/android-browser-bridge.git && cd android-browser-bridge && python3 install.py --codex --claude</code>
+          <button class="btn" type="button" data-copy="install-cmd">Copy</button>
+        </div>
+
+        <div class="cta-row">
+          <a class="btn btn-primary" href="https://github.com/tedin7/android-browser-bridge/releases/tag/v1.0.6">Download v1.0.6 XPI / PYZ</a>
+          <button class="btn" type="button" data-copy-text="npx skills add tedin7/android-browser-bridge">Copy skill cmd</button>
+          <a class="btn" href="https://github.com/tedin7/android-browser-bridge/blob/main/docs/QUICKSTART.en.md">Quickstart</a>
+        </div>
+      </div>
+
+      <div class="video-card">
+        <video id="demo-video" autoplay loop muted playsinline preload="metadata" poster="site/share.png" width="800" height="450" aria-label="Animated protocol trace showing Linux MCP broker pairing with Firefox for Android and exchanging compact DOM deltas">
+          <source src="site/demo.mp4" type="video/mp4" />
+        </video>
+        <div class="video-bar">
+          <span>Protocol trace: BB1 pair → compact read → e1 click</span>
+          <button class="btn" id="video-toggle" type="button" aria-pressed="false">Pause</button>
+        </div>
+      </div>
+    </section>
+
+    <div class="kpi-grid" aria-label="Measured highlights">
+      <div class="kpi"><strong>6.24 ms</strong><span>tabs median (down from 935 ms)</span></div>
+      <div class="kpi em"><strong>-89.4%</strong><span>compact DOM read UTF-8 bytes</span></div>
+      <div class="kpi"><strong>12 / 35</strong><span>MCP tools / fixed browser ops</span></div>
+      <div class="kpi em"><strong>0 deps</strong><span>Python 3.10+ stdlib &amp; plain JS</span></div>
+    </div>
+
+    <section id="tools">
+      <h2>Interactive MCP Tool Explorer</h2>
+      <p class="section-sub">All 12 tools exposed by <code>mcp_server.py</code> (asserted by <code>smoke_mcp.py</code>). Select any tool to inspect its real parameters and example JSON-RPC call.</p>
+      <div class="explorer">
+        <div class="tool-list" id="tool-list" role="tablist" aria-label="MCP Tools"></div>
+        <div class="tool-detail" id="tool-detail" role="tabpanel" aria-live="polite"></div>
+      </div>
+    </section>
+
+    <section id="benchmarks">
+      <h2>Verified Performance (OnePlus Pad 3)</h2>
+      <p class="section-sub">Numbers reproduced verbatim from <a href="https://github.com/tedin7/android-browser-bridge/blob/main/docs/VALIDATION.md">docs/VALIDATION.md</a>. Measured on real Firefox Android Nightly, local fixture pages, and authenticated loopback HTTP (12 sequential samples).</p>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Operation</th>
+              <th class="num">Baseline median (v0.1.2)</th>
+              <th class="num">Final median (v0.2.2)</th>
+              <th class="num">Baseline p95</th>
+              <th class="num">Final p95</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>tabs</code></td><td class="num">935.05 ms</td><td class="num gain">6.24 ms</td><td class="num">1,241.22 ms</td><td class="num">7.63 ms</td></tr>
+            <tr><td><code>read</code></td><td class="num">935.07 ms</td><td class="num gain">12.32 ms</td><td class="num">1,240.55 ms</td><td class="num">16.31 ms</td></tr>
+            <tr><td><code>click</code></td><td class="num">935.26 ms</td><td class="num gain">7.41 ms</td><td class="num">1,255.16 ms</td><td class="num">10.12 ms</td></tr>
+            <tr><td><code>fill</code></td><td class="num">940.27 ms</td><td class="num gain">8.42 ms</td><td class="num">1,243.44 ms</td><td class="num">15.41 ms</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Android fixture / operation (v0.3.1)</th>
+              <th class="num">Full UTF-8 bytes</th>
+              <th class="num">Compact bytes</th>
+              <th class="num">Reduction</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td>Lab <code>read</code></td><td class="num">7,700 B</td><td class="num">3,343 B</td><td class="num gain">-56.58%</td></tr>
+            <tr><td>Lab <code>locate</code></td><td class="num">3,287 B</td><td class="num">1,537 B</td><td class="num gain">-53.24%</td></tr>
+            <tr><td>Large DOM <code>read</code></td><td class="num">46,014 B</td><td class="num">4,886 B</td><td class="num gain">-89.38%</td></tr>
+            <tr><td>Large DOM <code>locate</code></td><td class="num">27,300 B</td><td class="num">2,176 B</td><td class="num gain">-92.03%</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="note-box">
+        <strong>Honest scope:</strong> Twelve samples on one tablet and loopback HTTP are not guarantees for every network or website. Byte reductions are UTF-8 response sizes, not exact LLM tokenizer counts. Full payloads remain available via <code>resultMode: "full"</code>.
+      </div>
+    </section>
+
+    <section id="security">
+      <h2>Security &amp; Network Boundaries</h2>
+      <p class="section-sub">Built for self-hosted trust, not hidden magic. Every boundary is documented openly in <a href="https://github.com/tedin7/android-browser-bridge/blob/main/PRIVACY.md">PRIVACY.md</a> and <a href="https://github.com/tedin7/android-browser-bridge/blob/main/SECURITY.md">SECURITY.md</a>.</p>
+      <div class="kpi-grid" style="margin-top:8px;">
+        <div class="kpi"><strong>BB1.…</strong><span>Single-use 5-minute pairing code with explicit consent checkbox</span></div>
+        <div class="kpi em"><strong>Fixed Ops</strong><span>No arbitrary remote JS evaluation or shell execution</span></div>
+        <div class="kpi"><strong>Pause All</strong><span>Per-server pause, global kill switch, and <code>browser_revoke</code></span></div>
+        <div class="kpi em"><strong>0600 Auth</strong><span>Broker stores credentials locally; never logs tokens or page text</span></div>
+      </div>
+    </section>
+
+    <section id="send-agent">
+      <h2>Send Your Agent</h2>
+      <p class="section-sub">No Android phone required for most issues — just Python 3.10+ and Node.js 20+. Open issues are loaded live from GitHub with a 1-click prompt for Claude Code, Codex, or OpenCode.</p>
+      <div style="margin-bottom:16px; display:flex; gap:10px; flex-wrap:wrap;">
+        <button class="btn btn-primary" type="button" id="copy-general-prompt">Copy contributor prompt</button>
+        <a class="btn" href="https://github.com/tedin7/android-browser-bridge/labels/good%20first%20issue">View all good first issues</a>
+      </div>
+      <div class="issue-grid" id="issue-grid">
+        <div class="issue-card"><div class="issue-meta">Loading live open issues from GitHub…</div></div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="wrap">
+    <div class="foot-links">
+      <a href="https://github.com/tedin7/android-browser-bridge">Repository</a>
+      <a href="https://github.com/tedin7/android-browser-bridge/blob/main/CONTRIBUTING.md">Contributing</a>
+      <a href="https://github.com/tedin7/android-browser-bridge/blob/main/JOIN.md">Join</a>
+      <a href="https://github.com/tedin7/android-browser-bridge/blob/main/SECURITY.md">Security</a>
+      <a href="https://github.com/tedin7/android-browser-bridge/blob/main/docs/ROADMAP.md">Roadmap</a>
+      <a href="llms.txt">llms.txt</a>
+      <a href="https://tedin7.github.io/tedin7/">Portfolio</a>
+    </div>
+    <div>MIT License · Broker git tags up to <code>v1.1.0</code> · Extension XPI &amp; release <code>v1.0.6</code> (AMO signing pending; use Nightly or isolated desktop Firefox today).</div>
+  </footer>
+
+  <script>
+    const TOOLS = [
+      {
+        name: "browser_pair",
+        summary: "Generate a one-use pairing string (BB1.…) valid for 5 minutes for your Firefox for Android browser.",
+        params: ["device"],
+        sample: { name: "browser_pair", arguments: { device: "phone" } }
+      },
+      {
+        name: "browser_devices",
+        summary: "List opted-in paired browsers, declared capabilities, and recent heartbeat availability.",
+        params: [],
+        sample: { name: "browser_devices", arguments: {} }
+      },
+      {
+        name: "browser_command",
+        summary: "Run one of 35 fixed browser operations (tabs, read, locate, click, fill, select, check, drag, scroll, frames, screenshot, batch, webmcp_*). Compact defaults: 2,000 chars / 20 controls.",
+        params: ["device", "op", "resultMode", "resultFields", "args"],
+        sample: { name: "browser_command", arguments: { device: "phone", op: "read", resultMode: "compact", args: { tabId: 12 } } }
+      },
+      {
+        name: "browser_macro",
+        summary: "Run a 1-turn compound workflow: open_and_read, navigate_and_read, click_and_confirm_modal, click_and_wait, choose_option, fill_form, act_and_observe, read_tabs.",
+        params: ["device", "macro", "args"],
+        sample: { name: "browser_macro", arguments: { device: "phone", macro: "open_and_read", args: { url: "https://example.org" } } }
+      },
+      {
+        name: "browser_step",
+        summary: "Execute a bounded fixed workflow on one tab under an extension-owned lease, then verify explicit conditions. No automatic action retries.",
+        params: ["device", "plan"],
+        sample: { name: "browser_step", arguments: { device: "phone", plan: { tabId: 12, steps: [{ op: "click", args: { ref: "e1" } }] } } }
+      },
+      {
+        name: "browser_observe",
+        summary: "Read one region and return a bounded snapshot or ref-keyed elementsDelta since snapshotId.",
+        params: ["device", "tabId", "args", "snapshotId"],
+        sample: { name: "browser_observe", arguments: { device: "phone", tabId: 12, snapshotId: "snap_01" } }
+      },
+      {
+        name: "browser_goal",
+        summary: "Autonomous 1-call navigation, form-fill (fields+submit), blocker dismissal & extraction via fast Decision APIs + local ActionCache.",
+        params: ["device", "tabId", "goal", "maxSteps", "fields", "submit", "extract", "dismissBlockers", "visualFallback", "private", "provider", "speed"],
+        sample: { name: "browser_goal", arguments: { device: "phone", goal: "Find the latest release notes", extract: true } }
+      },
+      {
+        name: "browser_task",
+        summary: "Start, poll, or request cooperative cancellation of a durable background browser workflow with private artifact recovery.",
+        params: ["action", "device", "plan", "taskId", "includeResult"],
+        sample: { name: "browser_task", arguments: { action: "status", taskId: "task_123", includeResult: true } }
+      },
+      {
+        name: "browser_contract",
+        summary: "Discover the precise input schema, side effects, and platform limits of one fixed operation.",
+        params: ["operation"],
+        sample: { name: "browser_contract", arguments: { operation: "click" } }
+      },
+      {
+        name: "browser_status",
+        summary: "Inspect a command ID after a timeout before repeating any mutating action (queued / dispatched / done / expired).",
+        params: ["id", "waitMs", "resultMode", "resultFields", "actionId"],
+        sample: { name: "browser_status", arguments: { id: "cmd_abc123", waitMs: 500 } }
+      },
+      {
+        name: "browser_metrics",
+        summary: "Aggregate command latency and queue time metrics; contains no page contents or credentials.",
+        params: [],
+        sample: { name: "browser_metrics", arguments: {} }
+      },
+      {
+        name: "browser_revoke",
+        summary: "Immediately revoke a paired browser's credential at the broker and cancel pending commands.",
+        params: ["device"],
+        sample: { name: "browser_revoke", arguments: { device: "phone" } }
+      }
+    ];
+
+    const listEl = document.getElementById("tool-list");
+    const detailEl = document.getElementById("tool-detail");
+
+    function renderTool(index) {
+      const t = TOOLS[index];
+      listEl.querySelectorAll(".tool-btn").forEach((b, i) => {
+        b.classList.toggle("active", i === index);
+        b.setAttribute("aria-selected", i === index ? "true" : "false");
+      });
+      const paramsHtml = t.params.length
+        ? t.params.map(p => `<span class="pill">${p}</span>`).join("")
+        : `<span class="pill">no required params</span>`;
+      detailEl.innerHTML = `
+        <h3>${t.name}</h3>
+        <p style="margin:0;color:var(--text);font-size:15px;">${t.summary}</p>
+        <div><div style="font-size:12px;color:var(--muted);margin-bottom:6px;text-transform:uppercase;letter-spacing:.04em;">Parameters</div><div class="param-row">${paramsHtml}</div></div>
+        <pre class="code">${JSON.stringify(t.sample, null, 2)}</pre>
+      `;
+    }
+
+    TOOLS.forEach((t, i) => {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tool-btn";
+      btn.role = "tab";
+      btn.textContent = t.name;
+      btn.addEventListener("click", () => renderTool(i));
+      listEl.appendChild(btn);
+    });
+    renderTool(0);
+
+    // Copy helpers
+    async function copyText(text, btn) {
+      try {
+        await navigator.clipboard.writeText(text);
+        const old = btn.textContent;
+        btn.textContent = "Copied!";
+        setTimeout(() => { btn.textContent = old; }, 1400);
+      } catch {
+        btn.textContent = "Select manually";
+      }
+    }
+    document.querySelectorAll("[data-copy]").forEach(btn => {
+      btn.addEventListener("click", () => {
+        const el = document.getElementById(btn.dataset.copy);
+        if (el) copyText(el.textContent.trim(), btn);
+      });
+    });
+    document.querySelectorAll("[data-copy-text]").forEach(btn => {
+      btn.addEventListener("click", () => copyText(btn.dataset.copyText, btn));
+    });
+
+    const generalPrompt = "Clone https://github.com/tedin7/android-browser-bridge, read CONTRIBUTING.md and AGENTS.md, run python3 generate_operations.py --check and python3 -m unittest -q test_public_hygiene.py, then pick an open good first issue and propose a minimal, well-tested PR.";
+    document.getElementById("copy-general-prompt").addEventListener("click", function () {
+      copyText(generalPrompt, this);
+    });
+
+    // Video Play/Pause & prefers-reduced-motion
+    const video = document.getElementById("demo-video");
+    const toggleBtn = document.getElementById("video-toggle");
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    function syncVideoBtn() {
+      const paused = video.paused;
+      toggleBtn.textContent = paused ? "Play" : "Pause";
+      toggleBtn.setAttribute("aria-pressed", paused ? "true" : "false");
+    }
+    if (reduced) {
+      video.removeAttribute("autoplay");
+      video.pause();
+    }
+    toggleBtn.addEventListener("click", () => {
+      if (video.paused) { video.play().catch(() => {}); } else { video.pause(); }
+      syncVideoBtn();
+    });
+    video.addEventListener("play", syncVideoBtn);
+    video.addEventListener("pause", syncVideoBtn);
+    syncVideoBtn();
+
+    // Live open issues
+    const grid = document.getElementById("issue-grid");
+    fetch("https://api.github.com/repos/tedin7/android-browser-bridge/issues?state=open&per_page=6")
+      .then(r => r.ok ? r.json() : Promise.reject(new Error(r.status)))
+      .then(items => {
+        const issues = items.filter(it => !it.pull_request);
+        if (!issues.length) {
+          grid.innerHTML = `<div class="issue-card"><div class="issue-meta">No open issues right now — check GitHub Discussions or open a device report!</div></div>`;
+          return;
+        }
+        grid.innerHTML = "";
+        issues.forEach(it => {
+          const card = document.createElement("article");
+          card.className = "issue-card";
+          const labels = (it.labels || []).map(l => l.name).slice(0, 3).join(" · ");
+          const prompt = `Fix issue #${it.number} in tedin7/android-browser-bridge ("${it.title}"). Read CONTRIBUTING.md and AGENTS.md first, keep zero runtime dependencies, run generate_operations.py --check and test_public_hygiene.py, and submit a minimal PR.`;
+          card.innerHTML = `
+            <div>
+              <div class="issue-meta">#${it.number}${labels ? " · " + labels : ""}</div>
+              <h3><a href="${it.html_url}" target="_blank" rel="noopener"></a></h3>
+            </div>
+            <div style="display:flex;gap:8px;flex-wrap:wrap;">
+              <button type="button" class="btn">Copy agent prompt</button>
+              <a class="btn" href="${it.html_url}" target="_blank" rel="noopener">Open</a>
+            </div>
+          `;
+          card.querySelector("h3 a").textContent = it.title;
+          card.querySelector("button").addEventListener("click", function () { copyText(prompt, this); });
+          grid.appendChild(card);
+        });
+      })
+      .catch(() => {
+        grid.innerHTML = `<div class="issue-card"><div><h3>Browse open issues on GitHub</h3><div class="issue-meta">GitHub API unavailable or rate-limited in this browser session.</div></div><a class="btn" href="https://github.com/tedin7/android-browser-bridge/issues">View Issues</a></div>`;
+      });
+  </script>
+</body>
+</html>

@@ -1,0 +1,25 @@
+# Android Browser Bridge
+
+> Control real Firefox for Android from Linux MCP agents (Claude Code, Codex, OpenCode) over direct outbound HTTPS — no ADB, no root, no mandatory VPN, and no cloud relay.
+
+## Key Facts
+
+- Runtime: Python 3.10+ stdlib broker (`android-browser-mcp.pyz`) + plain-JS Firefox WebExtension (Manifest V2, 0 external deps)
+- Protocol: 12 MCP tools (`browser_pair`, `browser_devices`, `browser_command`, `browser_macro`, `browser_step`, `browser_observe`, `browser_goal`, `browser_task`, `browser_contract`, `browser_status`, `browser_metrics`, `browser_revoke`) over 35 fixed browser operations
+- Multi-server: up to 16 independent brokers paired simultaneously via single-use 5-minute `BB1.` consent codes
+- Measured performance (OnePlus Pad 3, Firefox Android Nightly, local fixture, loopback HTTP, 12 samples):
+  - Latency: tabs 6.24 ms median, read 12.32 ms, click 7.41 ms, fill 8.42 ms (down from ~935 ms baseline)
+  - Compact DOM byte reduction: large DOM read 46,014 → 4,886 bytes (-89.4%), locate 27,300 → 2,176 bytes (-92.0%)
+- License: MIT
+- Component versions: broker git tags up to v1.1.0; AMO-prepared extension XPI and GitHub release v1.0.6
+
+## Links
+
+- Live site: https://tedin7.github.io/android-browser-bridge/
+- Repository: https://github.com/tedin7/android-browser-bridge
+- Quickstart (EN): https://github.com/tedin7/android-browser-bridge/blob/main/docs/QUICKSTART.en.md
+- Validation & benchmarks: https://github.com/tedin7/android-browser-bridge/blob/main/docs/VALIDATION.md
+- Privacy policy: https://github.com/tedin7/android-browser-bridge/blob/main/PRIVACY.md
+- Contributing: https://github.com/tedin7/android-browser-bridge/blob/main/CONTRIBUTING.md
+- Security: https://github.com/tedin7/android-browser-bridge/blob/main/SECURITY.md
+- Skill install: `npx skills add tedin7/android-browser-bridge`
