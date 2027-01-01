@@ -108,8 +108,9 @@
       align-items: center;
     }
     @media (max-width: 860px) {
-      .hero { grid-template-columns: 1fr; padding-top: 36px; }
+      .hero { grid-template-columns: minmax(0, 1fr); padding-top: 36px; }
     }
+    .hero > *, .explorer > *, .kpi-grid > *, .issue-grid > * { min-width: 0; }
     .eyebrow {
       display: inline-flex;
       align-items: center;
@@ -156,6 +157,8 @@
       font-size: 13px;
       color: var(--emerald);
       word-break: break-all;
+      overflow-wrap: anywhere;
+      min-width: 0;
     }
     .btn {
       display: inline-flex;
@@ -201,6 +204,7 @@
       align-items: center;
       justify-content: space-between;
       gap: 10px;
+      flex-wrap: wrap;
       padding: 10px 14px;
       border-top: 1px solid var(--line);
       font-size: 13px;
@@ -250,7 +254,7 @@
       border-radius: 14px;
       padding: 16px;
     }
-    @media (max-width: 760px) { .explorer { grid-template-columns: 1fr; } }
+    @media (max-width: 760px) { .explorer { grid-template-columns: minmax(0, 1fr); } }
     .tool-list {
       display: grid;
       gap: 6px;
@@ -334,6 +338,70 @@
       border-radius: 0 10px 10px 0;
       font-size: 14px;
       color: var(--text);
+    }
+
+    @media (max-width: 640px) {
+      .table-wrap { overflow-x: visible; }
+      table {
+        display: block;
+        width: 100%;
+        background: transparent;
+        border: none;
+        border-radius: 0;
+        overflow: visible;
+      }
+      table thead { display: none; }
+      table tbody { display: grid; gap: 10px; width: 100%; }
+      table tr {
+        display: block;
+        width: 100%;
+        background: var(--bg-elev);
+        border: 1px solid var(--line);
+        border-radius: 10px;
+        overflow: hidden;
+      }
+      table td {
+        display: flex;
+        align-items: baseline;
+        justify-content: space-between;
+        gap: 10px;
+        width: 100%;
+        padding: 8px 12px;
+        font-size: 13px;
+        text-align: right;
+        border-bottom: 1px solid var(--line);
+        overflow-wrap: anywhere;
+        word-break: break-word;
+      }
+      table td:first-child {
+        background: var(--bg-card);
+        font-weight: 700;
+        color: var(--cyan);
+        text-align: left;
+      }
+      table td:first-child::before { content: none; }
+      table td::before {
+        content: attr(data-label);
+        font-family: var(--sans);
+        font-size: 12px;
+        font-weight: 600;
+        color: var(--muted);
+        text-align: left;
+        flex: 1 1 auto;
+        min-width: 0;
+      }
+      table td.num { text-align: right; }
+      table tr:last-child td:last-child,
+      table td:last-child { border-bottom: none; }
+      pre.code {
+        white-space: pre-wrap;
+        overflow-wrap: anywhere;
+        word-break: break-word;
+        font-size: 12px;
+      }
+      .issue-grid { grid-template-columns: minmax(0, 1fr); }
+      .nav-inner { gap: 10px; }
+      nav.links { gap: 12px; font-size: 13px; }
     }
 
     /* Issues / Send your agent */
@@ -441,10 +509,10 @@
             </tr>
           </thead>
           <tbody>
-            <tr><td><code>tabs</code></td><td class="num">935.05 ms</td><td class="num gain">6.24 ms</td><td class="num">1,241.22 ms</td><td class="num">7.63 ms</td></tr>
-            <tr><td><code>read</code></td><td class="num">935.07 ms</td><td class="num gain">12.32 ms</td><td class="num">1,240.55 ms</td><td class="num">16.31 ms</td></tr>
-            <tr><td><code>click</code></td><td class="num">935.26 ms</td><td class="num gain">7.41 ms</td><td class="num">1,255.16 ms</td><td class="num">10.12 ms</td></tr>
-            <tr><td><code>fill</code></td><td class="num">940.27 ms</td><td class="num gain">8.42 ms</td><td class="num">1,243.44 ms</td><td class="num">15.41 ms</td></tr>
+            <tr><td data-label="Operation"><code>tabs</code></td><td class="num" data-label="Baseline median (v0.1.2)">935.05 ms</td><td class="num gain" data-label="Final median (v0.2.2)">6.24 ms</td><td class="num" data-label="Baseline p95">1,241.22 ms</td><td class="num" data-label="Final p95">7.63 ms</td></tr>
+            <tr><td data-label="Operation"><code>read</code></td><td class="num" data-label="Baseline median (v0.1.2)">935.07 ms</td><td class="num gain" data-label="Final median (v0.2.2)">12.32 ms</td><td class="num" data-label="Baseline p95">1,240.55 ms</td><td class="num" data-label="Final p95">16.31 ms</td></tr>
+            <tr><td data-label="Operation"><code>click</code></td><td class="num" data-label="Baseline median (v0.1.2)">935.26 ms</td><td class="num gain" data-label="Final median (v0.2.2)">7.41 ms</td><td class="num" data-label="Baseline p95">1,255.16 ms</td><td class="num" data-label="Final p95">10.12 ms</td></tr>
+            <tr><td data-label="Operation"><code>fill</code></td><td class="num" data-label="Baseline median (v0.1.2)">940.27 ms</td><td class="num gain" data-label="Final median (v0.2.2)">8.42 ms</td><td class="num" data-label="Baseline p95">1,243.44 ms</td><td class="num" data-label="Final p95">15.41 ms</td></tr>
           </tbody>
         </table>
       </div>
@@ -460,10 +528,10 @@
             </tr>
           </thead>
           <tbody>
-            <tr><td>Lab <code>read</code></td><td class="num">7,700 B</td><td class="num">3,343 B</td><td class="num gain">-56.58%</td></tr>
-            <tr><td>Lab <code>locate</code></td><td class="num">3,287 B</td><td class="num">1,537 B</td><td class="num gain">-53.24%</td></tr>
-            <tr><td>Large DOM <code>read</code></td><td class="num">46,014 B</td><td class="num">4,886 B</td><td class="num gain">-89.38%</td></tr>
-            <tr><td>Large DOM <code>locate</code></td><td class="num">27,300 B</td><td class="num">2,176 B</td><td class="num gain">-92.03%</td></tr>
+            <tr><td data-label="Fixture">Lab <code>read</code></td><td class="num" data-label="Full UTF-8 bytes">7,700 B</td><td class="num" data-label="Compact bytes">3,343 B</td><td class="num gain" data-label="Reduction">-56.58%</td></tr>
+            <tr><td data-label="Fixture">Lab <code>locate</code></td><td class="num" data-label="Full UTF-8 bytes">3,287 B</td><td class="num" data-label="Compact bytes">1,537 B</td><td class="num gain" data-label="Reduction">-53.24%</td></tr>
+            <tr><td data-label="Fixture">Large DOM <code>read</code></td><td class="num" data-label="Full UTF-8 bytes">46,014 B</td><td class="num" data-label="Compact bytes">4,886 B</td><td class="num gain" data-label="Reduction">-89.38%</td></tr>
+            <tr><td data-label="Fixture">Large DOM <code>locate</code></td><td class="num" data-label="Full UTF-8 bytes">27,300 B</td><td class="num" data-label="Compact bytes">2,176 B</td><td class="num gain" data-label="Reduction">-92.03%</td></tr>
           </tbody>
         </table>
       </div>
