@@ -33,6 +33,13 @@ Requirements:
 
 ## Running Tests Locally
 
+Run `python3 run_tests.py` for the offline checks below. Use `--contracts`
+(includes public hygiene), `--python` or `--node` to select individual groups.
+Flags combine. Use `--smoke` to build the zipapp, run the launcher, attach and
+setup tests that need it, then run all three smoke modes. Use `--firefox` for
+the desktop browser suites. `--all` includes both optional groups. The final
+table lists each result and the runner exits nonzero if any check fails.
+
 ### 1. Contract drift & public hygiene (fast, <1 s)
 
 ```sh
