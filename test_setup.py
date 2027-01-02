@@ -389,5 +389,69 @@ class PrintConfigTests(unittest.TestCase):
                     else:
                         self.assertIn('mcpServers', parsed)
 
+    def test_print_config_legacy_mcp_config_creates_no_files_and_ignores_failing_codex(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            home = root / 'home'
+            state = root / 'xdg-state'
+            fake_bin = root / 'bin'
+            fake_bin.mkdir(parents=True)
+            fake_codex = fake_bin / 'codex'
+            fake_codex.write_text('#!/bin/sh\nexit 1\n')
+            fake_codex.chmod(0o755)
+            legacy_repo = home / 'legacy-bridge'
+            (legacy_repo / 'extension').mkdir(parents=True)
+            (legacy_repo / 'mcp_server.py').write_text('')
+            (legacy_repo / 'bridge.py').write_text('')
+            (legacy_repo / 'extension' / 'manifest.json').write_text(json.dumps({
+                'browser_specific_settings': {'gecko': {'id': 'android-browser-bridge@local.invalid'}}
+            }))
+            secret_token = 'legacy-super-secret-token-value'
+            token_path = home / 'legacy-token'
+            token_path.write_text(secret_token)
+            token_path.chmod(0o600)
+            legacy_dir = home / '.local' / 'share' / 'android-browser-bridge'
+            legacy_dir.mkdir(parents=True)
+            legacy_config = legacy_dir / 'mcp-config.json'
+            legacy_config.write_text(json.dumps({
+                'mcpServers': {
+                    'android-browser': {
+                        'command': sys.executable,
+                        'args': [str(legacy_repo / 'mcp_server.py')],
+                        'env': {
+                            'BROWSER_BRIDGE_URL': 'http://127.0.0.1:19581',
+                            'BROWSER_BRIDGE_TOKEN_FILE': str(token_path),
+                        },
+                    }
+                }
+            }))
+            legacy_config.chmod(0o600)
+            before = sorted(str(p.relative_to(root)) for p in root.rglob('*'))
+            env = {k: v for k, v in os.environ.items() if not k.startswith('BROWSER_BRIDGE_')}
+            env.pop('CODEX_CLI_PATH', None)
+            env.pop('CLAUDE_CLI_PATH', None)
+            env.update(HOME=str(home), XDG_STATE_HOME=str(state), PATH=str(fake_bin) + os.pathsep + env.get('PATH', ''))
+            for fmt in ('generic', 'opencode', 'cursor'):
+                with self.subTest(fmt=fmt):
+                    result = subprocess.run(
+                        [sys.executable, str(ROOT / 'install.py'), '--print-config', fmt],
+                        env=env,
+                        capture_output=True,
+                        text=True,
+                        check=False,
+                    )
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    parsed = json.loads(result.stdout)
+                    combined = result.stdout + result.stderr
+                    self.assertNotIn(secret_token, combined)
+                    self.assertNotIn('--connection-file', result.stdout)
+                    if fmt == 'opencode':
+                        self.assertIn('mcp', parsed)
+                    else:
+                        self.assertIn('mcpServers', parsed)
+                    after = sorted(str(p.relative_to(root)) for p in root.rglob('*'))
+                    self.assertEqual(after, before)
+                    self.assertFalse(state.exists())
+
 
 if __name__=='__main__':unittest.main()

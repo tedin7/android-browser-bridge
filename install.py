@@ -208,16 +208,20 @@ def _generated_config():
     return config
 
 
-def discover_connection_profile():
+def discover_connection_profile(persist=True):
     """Reuse private profile or migrate genuine existing bridge configuration.
 
     Returns a private JSON path or None. Never fabricates remote credentials,
     prints tokens, alters unrelated MCP servers, or probes arbitrary services.
+    When persist is False, discovery is strictly read-only and never writes a
+    profile, reads legacy tokens, or invokes external CLIs.
     """
     path = connection_path()
     if path.exists() or os.environ.get("BROWSER_BRIDGE_CONNECTION_FILE"):
         load_connection(path)
         return path.resolve()
+    if not persist:
+        return None
     generated = _generated_config()
     records = list(generated.get("mcpServers", {}).values()) + _codex_servers() + _claude_servers()
     for record in records:
@@ -569,7 +573,7 @@ def main():
         destination = Path.home() / ".local/share/android-browser-bridge"
         target = destination / "android-browser-mcp.pyz"
         command_args = [str(target)]
-        profile_file = discover_connection_profile()
+        profile_file = discover_connection_profile(persist=False)
         if profile_file:
             command_args += ["--connection-file", str(profile_file)]
         else:
